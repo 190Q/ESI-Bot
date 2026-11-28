@@ -215,31 +215,66 @@ def get_daily_warcount_deltas(databases: list, username: str, aliases: list = No
     return daily_deltas
 
 
-def build_all_player_deltas(oldest_db: str, latest_db: str) -> list:
-    """Build warcount deltas for every player between two snapshots."""
-    conn_latest = sqlite3.connect(latest_db)
-    cursor_latest = conn_latest.cursor()
-    cursor_latest.execute("SELECT username FROM player_stats WHERE username IS NOT NULL")
-    all_players = [row[0] for row in cursor_latest.fetchall()]
-    conn_latest.close()
-    
+def build_all_player_deltas(databases: list) -> list:
+    """Build warcount deltas from each player's first and last recorded counts."""
+    players = []
+    players_by_uuid = {}
+    players_by_name = {}
+
+    for db_path, _ in databases:
+        try:
+            conn = sqlite3.connect(f"{Path(db_path).resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                columns = {row[1] for row in conn.execute("PRAGMA table_info(player_stats)")}
+                if not {'username', 'wars'}.issubset(columns):
+                    continue
+                uuid_column = "uuid" if "uuid" in columns else "NULL"
+                rows = conn.execute(
+                    f"SELECT username, {uuid_column}, wars FROM player_stats "
+                    "WHERE username IS NOT NULL AND wars IS NOT NULL"
+                ).fetchall()
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError) as e:
+            print(f"Error querying database {db_path}: {e}")
+            continue
+
+        for username, player_uuid, warcount in rows:
+            name_key = username.lower()
+            uuid_key = player_uuid.lower() if player_uuid else None
+            player = players_by_uuid.get(uuid_key) if uuid_key else None
+            if player is None:
+                named_player = players_by_name.get(name_key)
+                if named_player and (not uuid_key or not named_player['uuid']):
+                    player = named_player
+            if player is None:
+                player = {
+                    'username': username,
+                    'uuid': uuid_key,
+                    'old_count': warcount,
+                    'new_count': warcount,
+                }
+                players.append(player)
+            else:
+                player['username'] = username
+                player['new_count'] = warcount
+                if uuid_key:
+                    player['uuid'] = uuid_key
+            if uuid_key:
+                players_by_uuid[uuid_key] = player
+            players_by_name[name_key] = player
+
     player_deltas = []
-    for player in all_players:
-        oldest_warcount = get_player_warcount(oldest_db, player)
-        latest_warcount = get_player_warcount(latest_db, player)
-        
-        if oldest_warcount is not None and latest_warcount is not None:
-            delta = latest_warcount - oldest_warcount
-            # Only include players with non-zero delta
-            if delta != 0:
-                player_deltas.append({
-                    'username': player,
-                    'old_count': oldest_warcount,
-                    'new_count': latest_warcount,
-                    'delta': delta
-                })
-    
-    # Sort by delta (highest first)
+    for player in players:
+        delta = player['new_count'] - player['old_count']
+        if delta != 0:
+            player_deltas.append({
+                'username': player['username'],
+                'old_count': player['old_count'],
+                'new_count': player['new_count'],
+                'delta': delta,
+            })
+
     player_deltas.sort(key=lambda x: x['delta'], reverse=True)
     return player_deltas
 
@@ -337,7 +372,7 @@ def setup(bot, has_required_role, config):
             
             if show_all:
                 player_deltas = await asyncio.to_thread(
-                    build_all_player_deltas, oldest_db, latest_db
+                    build_all_player_deltas, databases
                 )
                 
                 if not player_deltas:
@@ -353,6 +388,7 @@ def setup(bot, has_required_role, config):
                 report_lines.append(f"Generated: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')}")
                 report_lines.append(f"Total Players: {len(player_deltas)}")
                 report_lines.append(f"Time Range: {oldest_time.strftime('%Y-%m-%d %H:%M UTC')} to {latest_time.strftime('%Y-%m-%d %H:%M UTC')}")
+                report_lines.append("Counts use each player's first and last available snapshots in this range.")
                 report_lines.append("")
                 report_lines.append("WAR COUNT LEADERBOARD")
                 report_lines.append("=" * 100)
@@ -396,7 +432,8 @@ def setup(bot, has_required_role, config):
                 # Create embed with top 10
                 embed = discord.Embed(
                     title=f"War Count Leaderboard - Last {actual_days:.1f} Days",
-                    description=f"Showing top 10 players by war count increase (full report attached)",
+                    description="Showing top 10 players by war count increase (full report attached). "
+                                "Counts use each player's first and last available snapshots in the range.",
                     color=0x00FF00
                 )
                 

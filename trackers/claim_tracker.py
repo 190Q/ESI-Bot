@@ -22,6 +22,8 @@ TERRITORY_API_URL = "https://api.wynncraft.com/v3/guild/list/territory"
 # Data file path (relative to ESI-Bot root)
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_FILE = BASE_DIR / "data/guild_territories.json"
+BLACKLIST_FILE = BASE_DIR / "config/claim_blacklist.json"
+BLACKLISTED_TERRITORIES = set(json.loads(BLACKLIST_FILE.read_text(encoding="utf-8")))
 
 # State
 tracked_guild = None
@@ -52,7 +54,10 @@ def load_tracked_guild():
                 return (
                     data.get("guild"),
                     data.get("territories", {}),
-                    data.get("history", []),
+                    [
+                        event for event in data.get("history", [])
+                        if event is not None and event.get("territory") not in BLACKLISTED_TERRITORIES
+                    ],
                 )
     except Exception as e:
         print(f"[CLAIM] Failed to load tracked guild: {e}")
@@ -215,6 +220,8 @@ async def run_once():
                 
                 # Process losses
                 for idx, territory in enumerate(lost_now):
+                    if territory in BLACKLISTED_TERRITORIES:
+                        continue
                     old_data = previous_territories[territory]
                     held_duration = format_held_duration(old_data["acquired"])
                     
@@ -248,6 +255,8 @@ async def run_once():
                 start_count = prev_count - len(lost_now)
 
                 for idx, territory in enumerate(gained_now):
+                    if territory in BLACKLISTED_TERRITORIES:
+                        continue
                     new_data = current_territories[territory]
                     
                     # Find who previously owned this territory from last snapshot

@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from utils import errors
+from utils.command_timing import defer_with_timing
 from utils.wynncraft_cache import request_full_player
 
 
@@ -903,7 +904,7 @@ def setup(bot, has_required_role, config):
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def playercard(interaction: discord.Interaction, username: str):
-        await interaction.response.defer()
+        await defer_with_timing(interaction)
 
         try:
             player_data = await WynncraftAPI.fetch_player(username)

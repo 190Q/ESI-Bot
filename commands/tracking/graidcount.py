@@ -16,6 +16,7 @@ from utils.permissions import has_roles
 from utils.paths import PROJECT_ROOT, DATA_DIR, DB_DIR
 from utils.coverage_utils import is_empty_snapshot_db, newest_usable_snapshot_dbs
 from utils import errors
+from utils.command_timing import defer_with_timing
 
 OWNER_ID = int(os.getenv('OWNER_ID')) if os.getenv('OWNER_ID') else 0
 REQUIRED_ROLES = [
@@ -309,7 +310,7 @@ def setup(bot, has_required_role, config):
         
         try:
             # Acknowledge right away: Discord kills the token after 3 seconds
-            await interaction.response.defer()
+            await defer_with_timing(interaction)
 
             databases, error = await asyncio.to_thread(get_api_databases_in_timeframe, delta)
             

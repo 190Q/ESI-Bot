@@ -14,6 +14,7 @@ from pathlib import Path
 import statistics
 from utils.permissions import has_roles
 from utils import errors
+from utils.command_timing import defer_with_timing
 
 OWNER_ID = int(os.getenv('OWNER_ID')) if os.getenv('OWNER_ID') else 0
 WYNNCRAFT_KEY_11 = os.getenv('WYNNCRAFT_KEY_11')
@@ -383,7 +384,7 @@ def setup(bot, has_required_role, config):
         
         try:
             # Acknowledge right away: Discord kills the token after 3 seconds
-            await interaction.response.defer()
+            await defer_with_timing(interaction)
 
             # Check if tracking folder exists
             if not PLAYTIME_TRACKING_FOLDER.exists():

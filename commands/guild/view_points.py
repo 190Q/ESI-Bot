@@ -14,6 +14,7 @@ from utils.esi_points import (
     is_dirty_reason,
 )
 from utils import errors
+from utils.command_timing import defer_with_timing
 
 # Paths - mirror what api_tracker.py uses
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
@@ -345,7 +346,7 @@ def setup(bot, has_required_role, config):
         cycle: app_commands.Choice[str],
         username: str = None,
     ):
-        await interaction.response.defer()
+        await defer_with_timing(interaction)
 
         current_cycle = get_cycle_id()
         previous_cycle = current_cycle - 1

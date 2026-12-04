@@ -14,12 +14,14 @@ REQUIRED_ROLES = [
 ]
 
 # Path to the JSON file (shared with standalone tracker)
-DATA_FILE = Path(__file__).parent.parent.parent / "data/guild_territories.json"
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+DATA_FILE = BASE_DIR / "data/guild_territories.json"
+BLACKLIST_FILE = BASE_DIR / "config/claim_blacklist.json"
 
 notification_channel_id = 1056604456877297746  # Hardcoded channel
+FFA_THREAD_ID = 1578330980282798160
 bot = None
 notifications_enabled = False  # Toggle for sending notifications
-last_notified_timestamp = None  # Track the last event we sent a notification for
 
 
 def load_data_file():
@@ -75,11 +77,13 @@ async def send_claim_notification(channel, event_info):
             )
             embed.description = f"**{territory}**\n{from_guild} -> {to_guild}\nHeld for: **{held_for}**\nOff cooldown {cooldown_timestamp}"
         else:
-            return
+            return True
         
         await channel.send(embed=embed)
+        return True
     except Exception as e:
         print(f"[CLAIM NOTIFY] Failed to send notification: {e}")
+        return False
 
 
 def teardown(bot_instance):
@@ -94,9 +98,15 @@ def teardown(bot_instance):
 
 def setup(bot_instance, has_required_role, config):
     """Setup function for bot integration"""
-    global bot, notifications_enabled, last_notified_timestamp
+    global bot, notifications_enabled
     
     bot = bot_instance
+    ffa_territories = set(json.loads(BLACKLIST_FILE.read_text(encoding="utf-8")))
+    last_notified = dict.fromkeys((notification_channel_id, FFA_THREAD_ID))
+
+    def set_notification_baseline(history):
+        timestamp = history[-1].get("timestamp") if history else None
+        last_notified.update(dict.fromkeys(last_notified, timestamp))
     
     # Stop existing watcher if running
     if hasattr(bot, '_claim_watcher_task') and bot._claim_watcher_task is not None:
@@ -110,8 +120,7 @@ def setup(bot_instance, has_required_role, config):
         notifications_enabled = data.get("notifications_enabled", False)
         history = data.get("history", [])
         # Set baseline to latest history entry so we don't re-notify old events on startup
-        if history:
-            last_notified_timestamp = history[-1].get("timestamp")
+        set_notification_baseline(history)
         print(f"[OK] Claim notifier ready (notifications: {'enabled' if notifications_enabled else 'disabled'}, {len(history)} history entries)")
     else:
         print("[OK] Claim notifier ready (no data file found, waiting for standalone tracker)")
@@ -120,8 +129,6 @@ def setup(bot_instance, has_required_role, config):
     @tasks.loop(seconds=5)
     async def claim_notification_watcher():
         """Watch the shared JSON file for new history entries and send notifications"""
-        global last_notified_timestamp
-        
         if not notifications_enabled:
             return
         
@@ -134,30 +141,30 @@ def setup(bot_instance, has_required_role, config):
             if not history:
                 return
             
-            # If we have no baseline yet, set it now without notifying
-            if last_notified_timestamp is None:
-                last_notified_timestamp = history[-1].get("timestamp")
+            if last_notified[notification_channel_id] is None:
+                set_notification_baseline(history)
                 return
-            
-            # Find events newer than last notified
-            new_events = [
-                event for event in history
-                if event.get("timestamp") and event["timestamp"] > last_notified_timestamp
-            ]
-            
-            if not new_events:
-                return
-            
-            channel = bot.get_channel(notification_channel_id)
-            if not channel:
-                print(f"[CLAIM NOTIFY] Channel not found: {notification_channel_id}")
-                return
-            
-            for event in new_events:
-                await send_claim_notification(channel, event)
-                print(f"[CLAIM NOTIFY] Sent: {event.get('type')} - {event.get('territory')}")
-            
-            last_notified_timestamp = new_events[-1].get("timestamp")
+
+            pending = {channel_id: [] for channel_id in last_notified}
+            for event in history:
+                channel_id = FFA_THREAD_ID if event.get("territory") in ffa_territories else notification_channel_id
+                timestamp = event.get("timestamp")
+                if timestamp and timestamp > last_notified[channel_id]:
+                    pending[channel_id].append(event)
+
+            for channel_id, events in pending.items():
+                if not events:
+                    continue
+                try:
+                    channel = bot.get_channel(channel_id) or await bot.fetch_channel(channel_id)
+                except discord.HTTPException as e:
+                    print(f"[CLAIM NOTIFY] Could not open channel {channel_id}: {e}")
+                    continue
+                for event in events:
+                    if not await send_claim_notification(channel, event):
+                        break
+                    last_notified[channel_id] = event["timestamp"]
+                    print(f"[CLAIM NOTIFY] Sent: {event.get('type')} - {event.get('territory')}")
             
         except Exception as e:
             print(f"[CLAIM NOTIFY] Error: {e}")
@@ -179,7 +186,7 @@ def setup(bot_instance, has_required_role, config):
     )
     async def claim_tracker_toggle(interaction: discord.Interaction):
         """Command to toggle territory tracking notifications"""
-        global notifications_enabled, last_notified_timestamp
+        global notifications_enabled
 
         if not has_roles(interaction.user, REQUIRED_ROLES) and REQUIRED_ROLES:
             await errors.NO_PERMISSION.send(interaction)
@@ -191,14 +198,11 @@ def setup(bot_instance, has_required_role, config):
         if notifications_enabled:
             # Set baseline so we only notify for events that happen after enabling
             data = load_data_file()
-            if data:
-                history = data.get("history", [])
-                if history:
-                    last_notified_timestamp = history[-1].get("timestamp")
+            set_notification_baseline(data.get("history", []) if data else [])
             
             embed = discord.Embed(
                 title="Claim Tracker Enabled",
-                description=f"Notifications will be sent to <#{notification_channel_id}>",
+                description=f"Claims go to <#{notification_channel_id}>. FFA claims go to <#{FFA_THREAD_ID}>.",
                 color=0x00FF00,
                 timestamp=datetime.now(timezone.utc)
             )

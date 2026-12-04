@@ -560,6 +560,12 @@ class SusCardImageGenerator:
         skin_bytes: Optional[bytes] = None,
         guild_history_names: Optional[Iterable[str]] = None,
     ) -> io.BytesIO:
+        return await asyncio.to_thread(cls._render, sus_data, skin_bytes, guild_history_names)
+
+    @classmethod
+    def _render(
+        cls, sus_data: Dict, skin_bytes: Optional[bytes], guild_history_names: Optional[Iterable[str]]
+    ) -> io.BytesIO:
         img = cls._background()
         draw = ImageDraw.Draw(img, "RGBA")
 
@@ -717,14 +723,15 @@ def setup(bot, has_required_role, config):
                 )
                 return
 
-            cape_bytes, guild_history = await asyncio.gather(
-                WynncraftAPI.fetch_wynntils_cape(sus_data["uuid"]),
+            async def load_skin():
+                cape_bytes = await WynncraftAPI.fetch_wynntils_cape(sus_data["uuid"])
+                return await WynncraftAPI.fetch_skin(
+                    sus_data["uuid"], sus_data["username"], cape_bytes=cape_bytes
+                )
+
+            skin_bytes, guild_history = await asyncio.gather(
+                load_skin(),
                 WynncraftAPI.fetch_guild_history(player_data),
-            )
-            skin_bytes = await WynncraftAPI.fetch_skin(
-                sus_data["uuid"],
-                sus_data["username"],
-                cape_bytes=cape_bytes,
             )
             image = await SusCardImageGenerator.generate(
                 sus_data,

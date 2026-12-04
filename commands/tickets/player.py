@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from utils import errors
+from utils.wynncraft_cache import request_full_player
 
 
 load_dotenv()
@@ -202,16 +203,13 @@ class WynncraftAPI:
 
     @classmethod
     async def fetch_player(cls, name_or_uuid: str) -> Optional[Dict]:
-        url = f"{WYNNCRAFT_API_BASE}/player/{name_or_uuid}?fullResult"
-        timeout = aiohttp.ClientTimeout(total=15)
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url, headers=cls.headers()) as response:
-                    if response.status == 200:
-                        return await response.json(content_type=None)
-                    if response.status == 300:
-                        return {"multiple": True, "players": await response.json(content_type=None)}
-                    return None
+            status, payload = await request_full_player(name_or_uuid, headers=cls.headers(), timeout=15)
+            if status == 200:
+                return payload
+            if status == 300:
+                return {"multiple": True, "players": payload}
+            return None
         except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
             print(f"[playercard] player fetch failed: {exc}")
             return None

@@ -204,9 +204,7 @@ class FetchAPI:
         API_TRACKING_FOLDER.mkdir(exist_ok=True)
 
         # Headers for aiohttp requests
-        self.headers = {
-            'Authorization': f'Bearer {WYNNCRAFT_KEYS[0]}' if WYNNCRAFT_KEYS else ''
-        }
+        self.headers = {'Authorization': f'Bearer {WYNNCRAFT_KEYS[0]}'} if WYNNCRAFT_KEYS else {}
     
     async def make_request(self, session, url, headers=None):
         """Request helper method following aiohttp pattern."""
@@ -214,7 +212,7 @@ class FetchAPI:
         
     async def get_guild_info(self, guild_name: str) -> Optional[Dict]:
         """Fetch guild information from Wynncraft API."""
-        return await fetch_guild_info(self.base_url, guild_name, self.headers, log_prefix="[API]")
+        return await fetch_guild_info(self.base_url, guild_name, self.headers, reuse_cache=True)
 
     def extract_guild_members(self, guild_data: Dict) -> List[Dict]:
         """Extract member data with ranks, UUIDs, and full globalData from guild data."""

@@ -18,12 +18,15 @@ from guild_queue import (
 )
 from utils.permissions import has_roles
 from utils import errors
+from utils.wynncraft_cache import RecentResponses, freshness_seconds
 
 # Path to the username ↔ user_id match database
 USERNAME_MATCH_DB_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "data/username_matches.json",
 )
+
+_recent_player_lookups = RecentResponses()
 
 async def validate_wynncraft_username(username: str) -> Tuple[bool, str, str]:
     """
@@ -36,6 +39,8 @@ async def validate_wynncraft_username(username: str) -> Tuple[bool, str, str]:
                 if response.status == 200:
                     data = await response.json()
                     uuid = data.get('uuid', '')
+                    fresh_for = freshness_seconds(response.headers, limit=30, default=30)
+                    _recent_player_lookups.remember(username.casefold(), data, fresh_for)
                     return True, None, uuid
                 elif response.status == 300:
                     # Multiple usernames found - need to pick the most recent one
@@ -84,6 +89,9 @@ async def fetch_player_api_data(username: str) -> dict:
     """Fetch the raw Wynncraft player payload. Returns an empty dict when the lookup fails."""
     if not username:
         return {}
+    cached = _recent_player_lookups.get(username.casefold())
+    if cached is not None:
+        return cached
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(f"https://api.wynncraft.com/v3/player/{username}") as response:

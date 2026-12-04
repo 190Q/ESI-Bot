@@ -8,6 +8,7 @@ import aiohttp
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+from utils.api_fetcher import fetch_guild_info
 from utils.permissions import has_roles
 from utils.paths import PROJECT_ROOT, DATA_DIR, DB_DIR
 from utils import errors
@@ -48,17 +49,9 @@ def save_aspects_data(data):
 
 async def fetch_guild_data():
     """Fetch current guild data from Wynncraft API."""
-    url = "https://api.wynncraft.com/v3/guild/prefix/ESI"
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url, timeout=15) as response:
-                if response.status == 200:
-                    return await response.json()
-                else:
-                    print(f"[ASPECTS] API returned status {response.status}")
-    except Exception as e:
-        print(f"[ASPECTS] Error fetching guild data: {e}")
-    return None
+    return await fetch_guild_info(
+        "https://api.wynncraft.com/v3", "ESI", {}, log_prefix="[ASPECTS]", reuse_cache=True, timeout=15
+    )
 
 
 def get_latest_fault_offsets():

@@ -7,9 +7,13 @@ import os
 import asyncio
 import aiohttp
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from dotenv import load_dotenv
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from utils.api_fetcher import fetch_guild_info
 
 # Load environment variables
 load_dotenv()
@@ -88,16 +92,19 @@ def save_guild_data(guild_identifier, is_prefix, guild_data, member_history_data
 
 async def fetch_guild_data(identifier, use_prefix=False):
     """Fetch guild data from Wynncraft API"""
+    if use_prefix:
+        headers = {"Authorization": f"Bearer {WYNNCRAFT_API_KEY}"} if WYNNCRAFT_API_KEY else {}
+        return await fetch_guild_info(
+            "https://api.wynncraft.com/v3", identifier, headers, log_prefix="[GUILD]", reuse_cache=True
+        )
+
     headers = {
         "apikey": WYNNCRAFT_API_KEY
     }
     
     try:
         async with aiohttp.ClientSession() as session:
-            if use_prefix:
-                url = f"https://api.wynncraft.com/v3/guild/prefix/{identifier}"
-            else:
-                url = f"https://api.wynncraft.com/v3/guild/{identifier}"
+            url = f"https://api.wynncraft.com/v3/guild/{identifier}"
             
             async with session.get(url, headers=headers) as response:
                 if response.status == 200:

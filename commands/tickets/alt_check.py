@@ -6,6 +6,7 @@ import discord
 from discord import app_commands
 from datetime import datetime, timezone
 import aiohttp
+from utils.wynncraft_cache import request_full_player
 
 
 PLAYTIME_ALT_THRESHOLD_HOURS = 24      # Below this playtime -> suspicious
@@ -728,12 +729,8 @@ async def _fetch_wynncraft_data(mc_username: str) -> dict | None:
     Fetch full player stats from the Wynncraft v3 API.
     Returns the parsed JSON dict, or None on failure.
     """
-    url = f"https://api.wynncraft.com/v3/player/{mc_username}?fullResult"
-    async with aiohttp.ClientSession() as session:
-        async with session.get(url, timeout=aiohttp.ClientTimeout(total=10)) as resp:
-            if resp.status == 200:
-                return await resp.json()
-            return None
+    status, payload = await request_full_player(mc_username, headers={}, timeout=10)
+    return payload if status == 200 else None
 
 
 def setup(bot, has_required_role, config):

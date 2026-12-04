@@ -4,6 +4,8 @@ import aiohttp
 from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 
+from utils.wynncraft_cache import request_cached_json
+
 
 async def make_api_request(
     session: aiohttp.ClientSession,
@@ -29,12 +31,25 @@ async def fetch_guild_info(
     guild_name: str,
     headers: Dict[str, str],
     log_prefix: str = "[API]",
+    *,
+    reuse_cache: bool = False,
+    timeout: int = 300,
 ) -> Optional[Dict]:
     """Fetch guild information from Wynncraft API using guild prefix."""
     import urllib.parse
 
     encoded_guild_name = urllib.parse.quote(guild_name)
     url = f"{base_url}/guild/prefix/{encoded_guild_name}"
+
+    if reuse_cache:
+        try:
+            status, data = await request_cached_json(url, headers=headers, timeout=timeout, max_age=120)
+            if status == 200:
+                return data
+            print(f"{log_prefix} Request failed with status {status}")
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            print(f"{log_prefix} Request failed for {url}: {exc}")
+        return None
 
     async with aiohttp.ClientSession() as session:
         success, data = await make_api_request(session, url, headers=headers, log_prefix=log_prefix)

@@ -95,15 +95,15 @@ async def send_claim_notification(channel, event_info, track_wars=False):
     return True
 
 
-async def add_war_players_to_claim_posts(bot, history, last_claim_check):
-    edits = await asyncio.to_thread(get_claim_post_edits, history, last_claim_check)
+async def add_war_players_to_ffa_posts(bot, history, last_claim_check):
+    edits = await asyncio.to_thread(get_claim_post_edits, history, last_claim_check, FFA_THREAD_ID)
     completed = []
-    for message_id, channel_id, original_embed, players in edits:
+    for message_id, original_embed, players in edits:
         if players:
             description, cooldown = original_embed["description"].rsplit("\n", 1)
             usernames = ", ".join(discord.utils.escape_markdown(player) for player in players)
             original_embed["description"] = f"{description}\n{usernames}\n{cooldown}"
-            message = bot.get_partial_messageable(channel_id).get_partial_message(message_id)
+            message = bot.get_partial_messageable(FFA_THREAD_ID).get_partial_message(message_id)
             try:
                 await message.edit(embed=discord.Embed.from_dict(original_embed))
             except discord.NotFound:
@@ -191,14 +191,16 @@ def setup(bot_instance, has_required_role, config):
                 except discord.HTTPException as e:
                     print(f"[CLAIM NOTIFY] Could not open channel {channel_id}: {e}")
                     continue
+                track_ffa_wars = track_wars and channel_id == FFA_THREAD_ID
                 for event in events:
-                    if not await send_claim_notification(channel, event, track_wars):
+                    if not await send_claim_notification(channel, event, track_ffa_wars):
                         break
                     last_notified[channel_id] = event["timestamp"]
                     print(f"[CLAIM NOTIFY] Sent: {event.get('type')} - {event.get('territory')}")
 
             if track_wars:
-                await add_war_players_to_claim_posts(bot, history, data.get("last_update"))
+                ffa_history = [event for event in history if event.get("territory") in ffa_territories]
+                await add_war_players_to_ffa_posts(bot, ffa_history, data.get("last_update"))
             
         except Exception as e:
             print(f"[CLAIM NOTIFY] Error: {e}")

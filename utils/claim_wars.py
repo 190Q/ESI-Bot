@@ -107,7 +107,7 @@ def assign_players(before, after, claims):
     return rosters
 
 
-def get_claim_post_edits(history, last_claim_check):
+def get_claim_post_edits(history, last_claim_check, channel_id):
     checked_at = parse_timestamp(last_claim_check)
     if checked_at is None or not WAR_TRACKING_DB.exists():
         return []
@@ -115,9 +115,9 @@ def get_claim_post_edits(history, last_claim_check):
     now = datetime.now(timezone.utc).timestamp()
     with connect() as db:
         pending = db.execute(
-            "SELECT message_id, channel_id, event_key, claimed_at, embed FROM pending_claim_posts "
-            "WHERE claimed_at >= ?",
-            (now - RETENTION_SECONDS,),
+            "SELECT message_id, event_key, claimed_at, embed FROM pending_claim_posts "
+            "WHERE channel_id = ? AND claimed_at >= ?",
+            (channel_id, now - RETENTION_SECONDS),
         ).fetchall()
         if not pending:
             return []
@@ -127,7 +127,7 @@ def get_claim_post_edits(history, last_claim_check):
             (min(checked_at, now) - CLAIM_POLL_GRACE_SECONDS,),
         ).fetchall()
 
-    claims = {event_key: claimed_at for _, _, event_key, claimed_at, _ in pending}
+    claims = {event_key: claimed_at for _, event_key, claimed_at, _ in pending}
     for event in history:
         if event and event.get("type") in ("Territory Captured", "Territory Lost"):
             claimed_at = claim_time(event)
@@ -142,8 +142,8 @@ def get_claim_post_edits(history, last_claim_check):
             rosters.update(assign_players(json.loads(before), json.loads(after), in_window))
 
     return [
-        (message_id, channel_id, json.loads(embed), rosters[event_key])
-        for message_id, channel_id, event_key, _, embed in pending
+        (message_id, json.loads(embed), rosters[event_key])
+        for message_id, event_key, _, embed in pending
         if event_key in rosters
     ]
 

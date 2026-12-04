@@ -1,10 +1,13 @@
 import discord
 from discord import app_commands
 from discord.ext import tasks
+import asyncio
 import os
 import json
+import sqlite3
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from utils.claim_wars import complete_claim_post_edits, get_claim_post_edits, remember_claim_post
 from utils.permissions import has_roles
 from utils import errors
 
@@ -49,7 +52,7 @@ def save_notification_settings():
         print(f"[CLAIM NOTIFY] Failed to save notification settings: {e}")
 
 
-async def send_claim_notification(channel, event_info):
+async def send_claim_notification(channel, event_info, track_wars=False):
     """Send Discord notification for a territory change"""
     try:
         event_type = event_info.get("type", "")
@@ -79,11 +82,38 @@ async def send_claim_notification(channel, event_info):
         else:
             return True
         
-        await channel.send(embed=embed)
-        return True
+        message = await channel.send(embed=embed)
     except Exception as e:
         print(f"[CLAIM NOTIFY] Failed to send notification: {e}")
         return False
+
+    if track_wars:
+        try:
+            await asyncio.to_thread(remember_claim_post, event_info, channel.id, message.id, embed.to_dict())
+        except (OSError, sqlite3.Error) as e:
+            print(f"[CLAIM NOTIFY] Could not save claim post for war matching: {e}")
+    return True
+
+
+async def add_war_players_to_claim_posts(bot, history, last_claim_check):
+    edits = await asyncio.to_thread(get_claim_post_edits, history, last_claim_check)
+    completed = []
+    for message_id, channel_id, original_embed, players in edits:
+        if players:
+            description, cooldown = original_embed["description"].rsplit("\n", 1)
+            usernames = ", ".join(discord.utils.escape_markdown(player) for player in players)
+            original_embed["description"] = f"{description}\n{usernames}\n{cooldown}"
+            message = bot.get_partial_messageable(channel_id).get_partial_message(message_id)
+            try:
+                await message.edit(embed=discord.Embed.from_dict(original_embed))
+            except discord.NotFound:
+                pass
+            except discord.HTTPException as e:
+                print(f"[CLAIM NOTIFY] Could not add players to post {message_id}: {e}")
+                continue
+        completed.append(message_id)
+    if completed:
+        await asyncio.to_thread(complete_claim_post_edits, completed)
 
 
 def teardown(bot_instance):
@@ -145,6 +175,7 @@ def setup(bot_instance, has_required_role, config):
                 set_notification_baseline(history)
                 return
 
+            track_wars = (data.get("guild") or {}).get("prefix") == "ESI"
             pending = {channel_id: [] for channel_id in last_notified}
             for event in history:
                 channel_id = FFA_THREAD_ID if event.get("territory") in ffa_territories else notification_channel_id
@@ -161,10 +192,13 @@ def setup(bot_instance, has_required_role, config):
                     print(f"[CLAIM NOTIFY] Could not open channel {channel_id}: {e}")
                     continue
                 for event in events:
-                    if not await send_claim_notification(channel, event):
+                    if not await send_claim_notification(channel, event, track_wars):
                         break
                     last_notified[channel_id] = event["timestamp"]
                     print(f"[CLAIM NOTIFY] Sent: {event.get('type')} - {event.get('territory')}")
+
+            if track_wars:
+                await add_war_players_to_claim_posts(bot, history, data.get("last_update"))
             
         except Exception as e:
             print(f"[CLAIM NOTIFY] Error: {e}")

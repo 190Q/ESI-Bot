@@ -238,6 +238,7 @@ async def run_once():
                         "from_guild": f"{tracked_guild['name']} ({prev_count - idx} -> {prev_count - idx - 1})",
                         "to_guild": f"{new_guild.get('name')} ({new_guild_count_before} -> {new_guild_count_after})",
                         "held_for": held_duration,
+                        "claimed_at": data[territory].get("acquired"),
                         "timestamp": datetime.now(timezone.utc).isoformat()
                     }
                     territory_history.append(loss_info)
@@ -276,6 +277,7 @@ async def run_once():
                         "from_guild": f"{prev_guild_name} ({prev_guild_count_before} -> {prev_guild_count_after})",
                         "to_guild": f"{tracked_guild['name']} ({start_count + idx} -> {start_count + idx + 1})",
                         "held_for": held_duration,
+                        "claimed_at": new_data.get("acquired"),
                         "timestamp": datetime.now(timezone.utc).isoformat()
                     }
                     territory_history.append(gain_info)

@@ -5,14 +5,13 @@ import sqlite3
 import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Optional
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
+from itertools import pairwise
 from io import BytesIO
 from pathlib import Path
 import tempfile
 import statistics
 from utils.permissions import has_roles
+from utils.chart_rendering import dark_chart, render_chart
 from utils.paths import PROJECT_ROOT, DATA_DIR, DB_DIR
 from utils.coverage_utils import is_empty_snapshot_db, newest_usable_snapshot_dbs
 from utils import errors
@@ -33,10 +32,7 @@ def create_graidcount_graph(username: str, daily_deltas: list, days_requested: i
     deltas = [d['delta'] for d in daily_deltas]
     
     # Create figure with dark theme
-    plt.style.use('dark_background')
-    fig, ax = plt.subplots(figsize=(12, 6))
-    fig.patch.set_facecolor('#2b2d31')
-    ax.set_facecolor('#2b2d31')
+    fig, ax = dark_chart()
     
     # Create bars
     bars = ax.bar(dates, deltas, color='#57f287', edgecolor='#3ba55c', linewidth=1.5)
@@ -56,14 +52,16 @@ def create_graidcount_graph(username: str, daily_deltas: list, days_requested: i
                  fontsize=16, color='white', fontweight='bold', pad=20)
     
     # Grid styling
-    ax.grid(True, alpha=0.3, linestyle='--', linewidth=0.5)
+    ax.grid(True, color='white', alpha=0.3, linestyle='--', linewidth=0.5)
     ax.set_axisbelow(True)
     
     # Tick styling
     ax.tick_params(colors='white', labelsize=10)
     
     # Rotate x-axis labels for better readability
-    plt.xticks(rotation=45, ha='right')
+    for label in ax.get_xticklabels():
+        label.set_rotation(45)
+        label.set_ha('right')
     
     # Set y-axis to start at 0
     ax.set_ylim(bottom=0)
@@ -77,16 +75,15 @@ def create_graidcount_graph(username: str, daily_deltas: list, days_requested: i
     ax.axhline(y=avg_line_y, color='#3498db', linestyle='-', linewidth=1.5, label=f'Average: {avg_graids:.1f}')
     
     # Add legend below the chart on the left
-    ax.legend(loc='upper left', bbox_to_anchor=(0, -0.15), ncol=2, fontsize=9, facecolor='#2b2d31', edgecolor='#4752c4')
+    ax.legend(loc='upper left', bbox_to_anchor=(0, -0.15), ncol=2, fontsize=9, facecolor='#2b2d31', edgecolor='#4752c4', labelcolor='white')
     
     # Tight layout to prevent label cutoff
-    plt.tight_layout()
+    fig.tight_layout()
     
     # Save to BytesIO
     buf = BytesIO()
-    plt.savefig(buf, format='png', dpi=150, facecolor='#2b2d31', edgecolor='none')
+    fig.savefig(buf, format='png', dpi=150, facecolor='#2b2d31', edgecolor='none')
     buf.seek(0)
-    plt.close(fig)
     
     return buf
 
@@ -195,12 +192,11 @@ def get_daily_graidcount_deltas(databases: list, username: str, aliases: list = 
     daily_deltas = []
     date_totals = defaultdict(int)
     
-    for i in range(len(databases) - 1):
-        db1_path, db1_time = databases[i]
-        db2_path, db2_time = databases[i + 1]
-        
-        graidcount1 = get_player_graidcount(db1_path, username, aliases=aliases)
-        graidcount2 = get_player_graidcount(db2_path, username, aliases=aliases)
+    snapshots = (
+        (db_time, get_player_graidcount(db_path, username, aliases=aliases))
+        for db_path, db_time in databases
+    )
+    for (_, graidcount1), (db2_time, graidcount2) in pairwise(snapshots):
         
         if graidcount1 is not None and graidcount2 is not None:
             # Skip when prev is 0
@@ -483,7 +479,9 @@ def setup(bot, has_required_role, config):
             end_date = daily_deltas[-1]['date'].strftime('%Y-%m-%d')
             
             # Generate graph
-            graph_buffer = create_graidcount_graph(username, daily_deltas, delta, avg_delta, median_delta)
+            graph_buffer = await render_chart(
+                create_graidcount_graph, username, daily_deltas, delta, avg_delta, median_delta
+            )
             graph_file = discord.File(graph_buffer, filename=f"{username}_graidcount.png")
             
             embed = discord.Embed(

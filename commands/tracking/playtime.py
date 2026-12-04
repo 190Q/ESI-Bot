@@ -6,13 +6,11 @@ import aiohttp
 import asyncio
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
-import matplotlib
-matplotlib.use('Agg')
-import matplotlib.pyplot as plt
 from io import BytesIO
 from pathlib import Path
 import statistics
 from utils.permissions import has_roles
+from utils.chart_rendering import dark_chart, render_chart
 from utils import errors
 
 OWNER_ID = int(os.getenv('OWNER_ID')) if os.getenv('OWNER_ID') else 0
@@ -282,10 +280,7 @@ def create_playtime_graph(username: str, daily_data: list, days_requested: int, 
     playtimes_hours = [d['playtime_seconds'] / 3600 for d in daily_data]  # Convert to hours
     
     # Create figure with dark theme
-    plt.style.use('dark_background')
-    fig, ax = plt.subplots(figsize=(12, 6))
-    fig.patch.set_facecolor('#2b2d31')
-    ax.set_facecolor('#2b2d31')
+    fig, ax = dark_chart()
     
     # Create bars with gradient-like color
     bars = ax.bar(dates, playtimes_hours, color='#5865f2', edgecolor='#4752c4', linewidth=1.5)
@@ -313,14 +308,16 @@ def create_playtime_graph(username: str, daily_data: list, days_requested: int, 
                  fontsize=16, color='white', fontweight='bold', pad=20)
     
     # Grid styling
-    ax.grid(True, alpha=0.3, linestyle='--', linewidth=0.5)
+    ax.grid(True, color='white', alpha=0.3, linestyle='--', linewidth=0.5)
     ax.set_axisbelow(True)
     
     # Tick styling
     ax.tick_params(colors='white', labelsize=10)
     
     # Rotate x-axis labels for better readability
-    plt.xticks(rotation=45, ha='right')
+    for label in ax.get_xticklabels():
+        label.set_rotation(45)
+        label.set_ha('right')
     
     # Set y-axis to start at 0
     ax.set_ylim(bottom=0)
@@ -334,16 +331,15 @@ def create_playtime_graph(username: str, daily_data: list, days_requested: int, 
     ax.axhline(y=avg_line_y, color='#3498db', linestyle='-', linewidth=1.5, label=f'Average: {avg_hours:.1f}h')
     
     # Add legend below the chart on the left
-    ax.legend(loc='upper left', bbox_to_anchor=(0, -0.15), ncol=2, fontsize=9, facecolor='#2b2d31', edgecolor='#4752c4')
+    ax.legend(loc='upper left', bbox_to_anchor=(0, -0.15), ncol=2, fontsize=9, facecolor='#2b2d31', edgecolor='#4752c4', labelcolor='white')
     
     # Tight layout to prevent label cutoff
-    plt.tight_layout()
+    fig.tight_layout()
     
     # Save to BytesIO
     buf = BytesIO()
-    plt.savefig(buf, format='png', dpi=150, facecolor='#2b2d31', edgecolor='none')
+    fig.savefig(buf, format='png', dpi=150, facecolor='#2b2d31', edgecolor='none')
     buf.seek(0)
-    plt.close(fig)
     
     return buf
 
@@ -401,16 +397,13 @@ def setup(bot, has_required_role, config):
             if _resolved_uname:
                 username = _resolved_uname
 
-            # Get daily playtime data
-            daily_data, user_found = await asyncio.to_thread(
-                get_daily_playtime_data, username, delta, aliases=player_aliases
+            (daily_data, user_found), (player_exists, correct_username, is_online, server) = await asyncio.gather(
+                asyncio.to_thread(get_daily_playtime_data, username, delta, aliases=player_aliases),
+                check_player_exists(username),
             )
             
             start_date = daily_data[0]['date'].strftime('%Y-%m-%d')
             end_date = daily_data[-1]['date'].strftime('%Y-%m-%d')
-            
-            # Check if player exists on Wynncraft (also gets online status)
-            player_exists, correct_username, is_online, server = await check_player_exists(username)
             
             # Check if user was found in any database
             if not user_found:
@@ -440,10 +433,11 @@ def setup(bot, has_required_role, config):
             max_playtime = max(playtime_values)
             max_day = next(d for d in daily_data if d['playtime_seconds'] == max_playtime)
             
-            # Generate graph (pyplot keeps global state, so it stays on the event loop)
             avg_hours = avg_playtime / 3600
             median_hours = median_playtime / 3600
-            graph_buffer = create_playtime_graph(username, daily_data, delta, avg_hours, median_hours)
+            graph_buffer = await render_chart(
+                create_playtime_graph, username, daily_data, delta, avg_hours, median_hours
+            )
             graph_file = discord.File(graph_buffer, filename=f"{username}_playtime.png")
             
             # Create embed

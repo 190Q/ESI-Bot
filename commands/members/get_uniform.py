@@ -1,5 +1,6 @@
 import discord
 from discord import app_commands
+import asyncio
 import os
 import json
 import requests
@@ -39,9 +40,12 @@ REQUIRED_ROLES = [
     EX_CITIZEN_ROLE_ID
 ]
 
+MOJANG_REQUEST_TIMEOUT = 8
+
+
 def get_uuid_from_username(username):
     url = f"https://api.mojang.com/users/profiles/minecraft/{username}"
-    response = requests.get(url)
+    response = requests.get(url, timeout=MOJANG_REQUEST_TIMEOUT)
     
     if response.status_code == 200:
         data = response.json()
@@ -53,7 +57,7 @@ def get_uuid_from_username(username):
 
 def get_player_profile(uuid):
     url = f"https://sessionserver.mojang.com/session/minecraft/profile/{uuid}"
-    response = requests.get(url)
+    response = requests.get(url, timeout=MOJANG_REQUEST_TIMEOUT)
     
     if response.status_code == 200:
         return response.json()
@@ -65,7 +69,7 @@ def decode_skin_data(encoded_data):
     return json.loads(decoded)
 
 def download_skin(skin_url):
-    response = requests.get(skin_url)
+    response = requests.get(skin_url, timeout=MOJANG_REQUEST_TIMEOUT)
     if response.status_code == 200:
         return Image.open(BytesIO(response.content)).convert("RGBA")
     else:
@@ -296,13 +300,13 @@ def setup(bot, has_required_role, config):
         else:
             uniform_type = "Sindrian Citizen Uniform"
         
-        uuid, current_name = get_uuid_from_username(minecraft_username)
+        uuid, current_name = await asyncio.to_thread(get_uuid_from_username, minecraft_username)
         
         if not uuid:
             await errors.PLAYER_NOT_FOUND.send(interaction, username=minecraft_username)
             return
         
-        profile = get_player_profile(uuid)
+        profile = await asyncio.to_thread(get_player_profile, uuid)
         
         skin_url = None
         skin_model = "steve"
@@ -326,7 +330,7 @@ def setup(bot, has_required_role, config):
         if not skin_url:
             skin_url = "http://assets.mojang.com/SkinTemplates/steve.png"
         
-        player_skin = download_skin(skin_url)
+        player_skin = await asyncio.to_thread(download_skin, skin_url)
         
         if not player_skin:
             await errors.IMAGE_GENERATION_FAILED.send(

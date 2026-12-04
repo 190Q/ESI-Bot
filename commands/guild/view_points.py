@@ -2,6 +2,8 @@ import discord
 from discord import app_commands
 from datetime import datetime, timezone
 import sqlite3
+import asyncio
+from contextlib import closing
 import io
 import os
 from pathlib import Path
@@ -293,7 +295,7 @@ def _build_player_history_txt(username: str, uuid: str, points_by_cycle: dict,
     return "\n".join(lines)
 
 
-def _build_leaderboard_txt(players: list[dict], cycle_ids: list[int], guild_ranks: dict) -> str:
+def _build_leaderboard_txt(players: list[dict], cycle_ids: list[int]) -> str:
     lines = []
     lines.append("ESI Points - Full Leaderboard")
     lines.append("=" * 78)
@@ -305,20 +307,48 @@ def _build_leaderboard_txt(players: list[dict], cycle_ids: list[int], guild_rank
     lines.append("-" * 62)
 
     for i, p in enumerate(players, 1):
-        h = _get_player_history(p["uuid"])
-        clean = p.get("clean_ep", 0)
-        dirty = p.get("dirty_ep", 0)
-        # Fallback if persisted values are 0 but points > 0
-        if clean == 0 and dirty == 0 and p["points"] > 0:
-            clean, dirty = _infer_clean_dirty_from_history(
-                p["points"],
-                h,
-                p["username"],
-                guild_ranks,
-            )
-        lines.append(f"{i:<6} {p['username']:<24} {p['points']:>8}  {clean:>8}  {dirty:>8}")
+        lines.append(
+            f"{i:<6} {p['username']:<24} {p['points']:>8}  {p['clean_ep']:>8}  {p['dirty_ep']:>8}"
+        )
 
     return "\n".join(lines)
+
+
+def _prepare_leaderboard(players, cycle_ids):
+    guild_ranks = _get_guild_ranks()
+    for player in players:
+        if player["clean_ep"] == 0 and player["dirty_ep"] == 0 and player["points"] > 0:
+            player["clean_ep"], player["dirty_ep"] = _infer_clean_dirty_from_history(
+                player["points"], _get_player_history(player["uuid"]), player["username"], guild_ranks
+            )
+    return _build_leaderboard_txt(players, cycle_ids)
+
+
+def _resolve_points_player(username):
+    from utils.player_resolver import resolve_player_identity
+
+    uuid, resolved_name, aliases = resolve_player_identity(username)
+    if not uuid:
+        names = aliases or (username.lower(),)
+        placeholders = ",".join("?" * len(names))
+        with closing(sqlite3.connect(POINTS_DB)) as conn:
+            row = conn.execute(
+                f"SELECT uuid, username FROM esi_points WHERE LOWER(username) IN ({placeholders}) "
+                "ORDER BY cycle_id DESC LIMIT 1",
+                names,
+            ).fetchone()
+        if row:
+            uuid, resolved_name = row
+    return uuid, resolved_name
+
+
+def _get_player_cycle_points(uuid, cycle_ids):
+    placeholders = ",".join("?" * len(cycle_ids))
+    with closing(sqlite3.connect(POINTS_DB)) as conn:
+        return dict(conn.execute(
+            f"SELECT cycle_id, points FROM esi_points WHERE uuid = ? AND cycle_id IN ({placeholders})",
+            [uuid] + cycle_ids,
+        ))
 
 
 #  Setup
@@ -361,49 +391,20 @@ def setup(bot, has_required_role, config):
 
         # Single-player view────────────────────────────────────────
         if username:
-            # Look up UUID by username or UUID via resolver
-            from utils.player_resolver import resolve_player_identity
-            uuid, resolved_name, player_aliases = resolve_player_identity(username)
-
-            if not uuid:
-                # Fallback check in esi_points
-                conn = sqlite3.connect(POINTS_DB)
-                c = conn.cursor()
-                placeholders = ",".join("?" * len(player_aliases)) if player_aliases else "?"
-                c.execute(
-                    f"SELECT uuid, username FROM esi_points WHERE LOWER(username) IN ({placeholders}) ORDER BY cycle_id DESC LIMIT 1",
-                    player_aliases if player_aliases else (username.lower(),),
-                )
-                row = c.fetchone()
-                conn.close()
-                if row:
-                    uuid, resolved_name = row
+            uuid, resolved_name = await asyncio.to_thread(_resolve_points_player, username)
 
             if not uuid:
                 await errors.NO_RECORDS_FOUND.send(interaction, username=username)
                 return
 
-            # Points per requested cycle
-            conn = sqlite3.connect(POINTS_DB)
-            c = conn.cursor()
-            placeholders = ",".join("?" * len(cycle_ids))
-            c.execute(
-                f"SELECT cycle_id, points FROM esi_points WHERE uuid = ? AND cycle_id IN ({placeholders})",
-                [uuid] + cycle_ids,
+            cycle_rows, all_players, history, guild_ranks, reserved = await asyncio.gather(
+                asyncio.to_thread(_get_player_cycle_points, uuid, cycle_ids),
+                asyncio.to_thread(_get_points_for_cycles, cycle_ids),
+                asyncio.to_thread(_get_player_history, uuid),
+                asyncio.to_thread(_get_guild_ranks),
+                asyncio.to_thread(_get_active_reservations, uuid),
             )
-            cycle_rows = {r[0]: r[1] for r in c.fetchall()}
-            conn.close()
-
-            total_pts = sum(cycle_rows.values())
-
-            # Rank among guild players
-            all_players = _get_points_for_cycles(cycle_ids)
             rank = next((i + 1 for i, p in enumerate(all_players) if p["uuid"] == uuid), None)
-
-            # Full history
-            history = _get_player_history(uuid)
-
-            guild_ranks = _get_guild_ranks()
 
             # Embed
             embed = discord.Embed(
@@ -413,7 +414,8 @@ def setup(bot, has_required_role, config):
             )
 
             # Fetch persisted clean/dirty split
-            clean_dirty = _get_clean_dirty_for_cycles(
+            clean_dirty = await asyncio.to_thread(
+                _get_clean_dirty_for_cycles,
                 uuid, cycle_ids, history=history,
                 guild_ranks=guild_ranks, username=resolved_name,
             )
@@ -442,7 +444,6 @@ def setup(bot, has_required_role, config):
                 embed.add_field(name="Guild Rank", value=f"**#{rank}** of {len(all_players)}", inline=True)
 
             # Show active EP reservations if any
-            reserved = _get_active_reservations(uuid)
             if reserved > 0:
                 embed.add_field(
                     name="Reserved EP",
@@ -465,7 +466,8 @@ def setup(bot, has_required_role, config):
             embed.set_footer(text="Full history attached below")
 
             # TXT attachment
-            txt_content = _build_player_history_txt(
+            txt_content = await asyncio.to_thread(
+                _build_player_history_txt,
                 resolved_name, uuid, cycle_rows, history, guild_ranks,
                 clean_dirty=clean_dirty,
             )
@@ -478,7 +480,7 @@ def setup(bot, has_required_role, config):
             return
 
         # Leaderboard view
-        players = _get_points_for_cycles(cycle_ids)
+        players = await asyncio.to_thread(_get_points_for_cycles, cycle_ids)
 
         if not players:
             await errors.NO_DATA_AVAILABLE.send(
@@ -495,29 +497,16 @@ def setup(bot, has_required_role, config):
             color=0xFFD700,
         )
 
-        guild_ranks = _get_guild_ranks()
-        # Pre-fetch full history for top10 only (needed for HR LE calc)
-        top10_history = {p["uuid"]: _get_player_history(p["uuid"]) for p in top10}
-
-        board_lines = []
-        for i, p in enumerate(top10, 1):
-            h = top10_history[p["uuid"]]
-            c_ep = p.get("clean_ep", 0)
-            d_ep = p.get("dirty_ep", 0)
-            if c_ep == 0 and d_ep == 0 and p["points"] > 0:
-                c_ep, d_ep = _infer_clean_dirty_from_history(
-                    p["points"],
-                    h,
-                    p["username"],
-                    guild_ranks,
-                )
-            board_lines.append(f"#{i} **{p['username']}** — {c_ep} CEP / {d_ep} DEP")
+        txt_content = await asyncio.to_thread(_prepare_leaderboard, players, cycle_ids)
+        board_lines = [
+            f"#{i} **{p['username']}** — {p['clean_ep']} CEP / {p['dirty_ep']} DEP"
+            for i, p in enumerate(top10, 1)
+        ]
 
         embed.add_field(name="Top 10", value="\n".join(board_lines), inline=False)
         embed.set_footer(text=f"Full leaderboard ({len(players)} players) attached below")
 
         # TXT attachment
-        txt_content = _build_leaderboard_txt(players, cycle_ids, guild_ranks)
         txt_file = discord.File(
             fp=io.BytesIO(txt_content.encode("utf-8")),
             filename=f"leaderboard_{cycle.value}.txt",

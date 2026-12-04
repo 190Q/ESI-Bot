@@ -8,12 +8,15 @@ import asyncio
 import random
 from datetime import datetime, timezone, timedelta
 from dotenv import load_dotenv
-import matplotlib.pyplot as plt
+from collections import defaultdict
+from contextlib import closing
+from itertools import pairwise
 import io
 import glob
 import sqlite3
 from pathlib import Path
 from utils import errors
+from utils.chart_rendering import dark_chart, render_chart
 
 # ============================================================================
 # CONFIGURATION
@@ -276,10 +279,7 @@ class PlaytimeGraphGenerator:
                 all_deltas.append(round(found_delta, 2))
             
             # Create figure with dark theme
-            plt.style.use('dark_background')
-            fig, ax = plt.subplots(figsize=(12, 6))
-            fig.patch.set_facecolor('#2b2d31')
-            ax.set_facecolor('#2b2d31')
+            fig, ax = dark_chart()
             
             # Create bars
             bars = ax.bar(all_dates, all_deltas, color='#5865f2', edgecolor='#4752c4', linewidth=1.5)
@@ -299,26 +299,27 @@ class PlaytimeGraphGenerator:
                         fontsize=16, color='white', fontweight='bold', pad=20)
             
             # Grid styling
-            ax.grid(True, alpha=0.3, linestyle='--', linewidth=0.5)
+            ax.grid(True, color='white', alpha=0.3, linestyle='--', linewidth=0.5)
             ax.set_axisbelow(True)
             
             # Tick styling
             ax.tick_params(colors='white', labelsize=10)
             
             # Rotate x-axis labels for better readability
-            plt.xticks(rotation=45, ha='right')
+            for label in ax.get_xticklabels():
+                label.set_rotation(45)
+                label.set_ha('right')
             
             # Set y-axis to start at 0
             ax.set_ylim(bottom=0)
             
             # Tight layout to prevent label cutoff
-            plt.tight_layout()
+            fig.tight_layout()
             
             # Save to BytesIO
             buffer = io.BytesIO()
-            plt.savefig(buffer, format='png', dpi=150, facecolor='#2b2d31', edgecolor='none')
+            fig.savefig(buffer, format='png', dpi=150, facecolor='#2b2d31', edgecolor='none')
             buffer.seek(0)
-            plt.close(fig)
             
             return buffer
         except Exception as e:
@@ -380,10 +381,7 @@ class PlaytimeGraphGenerator:
                 all_deltas.append(round(date_totals.get(date_key, 0.0), 2))
             
             # Create figure with dark theme
-            plt.style.use('dark_background')
-            fig, ax = plt.subplots(figsize=(12, 6))
-            fig.patch.set_facecolor('#2b2d31')
-            ax.set_facecolor('#2b2d31')
+            fig, ax = dark_chart()
             
             # Create bars
             bars = ax.bar(all_dates, all_deltas, color='#5865f2', edgecolor='#4752c4', linewidth=1.5)
@@ -403,26 +401,27 @@ class PlaytimeGraphGenerator:
                          fontsize=16, color='white', fontweight='bold', pad=20)
             
             # Grid styling
-            ax.grid(True, alpha=0.3, linestyle='--', linewidth=0.5)
+            ax.grid(True, color='white', alpha=0.3, linestyle='--', linewidth=0.5)
             ax.set_axisbelow(True)
             
             # Tick styling
             ax.tick_params(colors='white', labelsize=10)
             
             # Rotate x-axis labels for better readability
-            plt.xticks(rotation=45, ha='right')
+            for label in ax.get_xticklabels():
+                label.set_rotation(45)
+                label.set_ha('right')
             
             # Set y-axis to start at 0
             ax.set_ylim(bottom=0)
             
             # Tight layout to prevent label cutoff
-            plt.tight_layout()
+            fig.tight_layout()
             
             # Save to BytesIO
             buffer = io.BytesIO()
-            plt.savefig(buffer, format='png', dpi=150, facecolor='#2b2d31', edgecolor='none')
+            fig.savefig(buffer, format='png', dpi=150, facecolor='#2b2d31', edgecolor='none')
             buffer.seek(0)
-            plt.close(fig)
             
             return buffer
         except Exception as e:
@@ -482,6 +481,62 @@ def create_sus_embed(player_data: dict, sus_data: dict) -> discord.Embed:
 # ============================================================================
 # RECRUITMENT MODAL
 # ============================================================================
+def _read_recruitment_playtime(db_path, username):
+    try:
+        with closing(sqlite3.connect(db_path)) as db:
+            has_local_data = db.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name='player_playtime'"
+            ).fetchone()
+            if has_local_data:
+                result = db.execute(
+                    "SELECT total_playtime FROM player_playtime WHERE LOWER(username) = LOWER(?)", (username,)
+                ).fetchone()
+                return result[0] / 3600.0 if result else None
+            result = db.execute(
+                "SELECT playtime FROM player_stats WHERE LOWER(username) = LOWER(?)", (username,)
+            ).fetchone()
+            return result[0] if result else None
+    except (sqlite3.Error, TypeError) as exc:
+        print(f"[RECRUITMENT] Could not read playtime from {db_path}: {exc}")
+        return None
+
+
+def get_recruitment_playtime(username, days):
+    paths = glob.glob(os.path.join("databases", "ESI_*.db"))
+    snapshots = sorted((os.path.getmtime(path), path) for path in paths)
+    if len(snapshots) < 2:
+        return []
+
+    minimum_time = snapshots[-1][0] - timedelta(days=days).total_seconds()
+    counts = (
+        (datetime.fromtimestamp(modified, tz=timezone.utc), _read_recruitment_playtime(path, username))
+        for modified, path in snapshots
+        if modified >= minimum_time
+    )
+    daily_totals = defaultdict(float)
+    for (_, previous), (sample_time, current) in pairwise(counts):
+        if previous is not None and current is not None:
+            day = sample_time.replace(hour=0, minute=0, second=0, microsecond=0)
+            daily_totals[day] += current - previous
+    return [{"date": day, "delta": total} for day, total in sorted(daily_totals.items())]
+
+
+async def build_recruitment_playtime_chart(username):
+    days = 7
+    try:
+        deltas = await asyncio.to_thread(get_recruitment_playtime, username, days)
+        if deltas:
+            return await render_chart(PlaytimeGraphGenerator.create_chart_from_deltas, deltas, username, days)
+    except Exception as exc:
+        print(f"[RECRUITMENT] Could not build the playtime chart: {exc}")
+    return None
+
+
+async def build_recruitment_player_card(player_data, player_uuid):
+    skin = await RecruitmentAPI.fetch_player_skin(player_uuid)
+    return await generate_player_card(player_data, skin)
+
+
 class RecruitmentModal(discord.ui.Modal, title="Player Recruitment"):
     username_input = discord.ui.TextInput(
         label="Player Username",
@@ -544,123 +599,11 @@ class RecruitmentModal(discord.ui.Modal, title="Player Recruitment"):
             # Get UUID for single player or already resolved multiple
             selected_uuid = player_data.get('uuid')
             
-            # Fetch player skin
-            skin_bytes = await RecruitmentAPI.fetch_player_skin(selected_uuid)
-            
-            # Generate player card using the same method as /player command
-            player_card_bytes = await generate_player_card(player_data, skin_bytes)
-            
-            # Fetch playtime data from local database
-            try:
-                # Get databases for 7 days
-                db_folder = "databases"
-                days = 7
-                db_pattern = os.path.join(db_folder, "ESI_*.db")
-                db_files = sorted(glob.glob(db_pattern), key=os.path.getmtime, reverse=True)
-                
-                playtime_chart_buffer = None
-                
-                if db_files:
-                    latest_db = db_files[0]
-                    latest_time = datetime.fromtimestamp(os.path.getmtime(latest_db), tz=timezone.utc)
-                    target_time = latest_time - timedelta(days=days)
-                    
-                    # Get all databases within the timeframe
-                    databases_in_range = []
-                    for db_file in db_files:
-                        db_time = datetime.fromtimestamp(os.path.getmtime(db_file), tz=timezone.utc)
-                        if db_time >= target_time:
-                            databases_in_range.append((db_file, db_time))
-                    
-                    if len(databases_in_range) >= 2:
-                        # Sort by time (oldest to newest)
-                        databases_in_range.sort(key=lambda x: x[1])
-                        
-                        # Calculate daily deltas
-                        from collections import defaultdict
-                        date_totals = defaultdict(float)
-                        player_username = player_data.get('username', username)
-                        
-                        for i in range(len(databases_in_range) - 1):
-                            db1_path, db1_time = databases_in_range[i]
-                            db2_path, db2_time = databases_in_range[i + 1]
-                            
-                            # Get playtime from both databases using LOCAL playtime data (player_playtime table)
-                            try:
-                                conn1 = sqlite3.connect(db1_path)
-                                cursor1 = conn1.cursor()
-                                
-                                # Try to get from player_playtime table (local data) first
-                                cursor1.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='player_playtime'")
-                                has_local_data = cursor1.fetchone() is not None
-                                
-                                if has_local_data:
-                                    cursor1.execute("SELECT total_playtime FROM player_playtime WHERE LOWER(username) = LOWER(?)", (player_username,))
-                                    result1 = cursor1.fetchone()
-                                    # Convert from seconds to hours
-                                    playtime1 = result1[0] / 3600.0 if result1 else None
-                                else:
-                                    # Fallback to API data
-                                    cursor1.execute("SELECT playtime FROM player_stats WHERE LOWER(username) = LOWER(?)", (player_username,))
-                                    result1 = cursor1.fetchone()
-                                    playtime1 = result1[0] if result1 else None
-                                
-                                conn1.close()
-                                
-                                conn2 = sqlite3.connect(db2_path)
-                                cursor2 = conn2.cursor()
-                                
-                                # Check for local data in second database
-                                cursor2.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='player_playtime'")
-                                has_local_data2 = cursor2.fetchone() is not None
-                                
-                                if has_local_data2:
-                                    cursor2.execute("SELECT total_playtime FROM player_playtime WHERE LOWER(username) = LOWER(?)", (player_username,))
-                                    result2 = cursor2.fetchone()
-                                    # Convert from seconds to hours
-                                    playtime2 = result2[0] / 3600.0 if result2 else None
-                                else:
-                                    # Fallback to API data
-                                    cursor2.execute("SELECT playtime FROM player_stats WHERE LOWER(username) = LOWER(?)", (player_username,))
-                                    result2 = cursor2.fetchone()
-                                    playtime2 = result2[0] if result2 else None
-                                
-                                conn2.close()
-                                
-                                if playtime1 is not None and playtime2 is not None:
-                                    delta = playtime2 - playtime1
-                                    date_key = db2_time.strftime('%Y-%m-%d')
-                                    date_totals[date_key] += delta
-                                    
-                                    # Log data source for transparency
-                                    data_source = "local" if has_local_data and has_local_data2 else "API"
-                                    if i == 0:  # Only log once
-                                        print(f"[RECRUITMENT] Using {data_source} playtime data for {player_username}")
-                            except Exception as db_error:
-                                print(f"Error querying database: {db_error}")
-                                continue
-                        
-                        # Convert to list sorted by date
-                        daily_deltas = []
-                        for date_str, total_delta in sorted(date_totals.items()):
-                            date_obj = datetime.strptime(date_str, '%Y-%m-%d').replace(tzinfo=timezone.utc)
-                            daily_deltas.append({
-                                'date': date_obj,
-                                'delta': total_delta
-                            })
-                        
-                        # Generate chart if we have data
-                        if daily_deltas:
-                            playtime_chart_buffer = PlaytimeGraphGenerator.create_chart_from_deltas(
-                                daily_deltas, 
-                                player_username, 
-                                days
-                            )
-            except Exception as e:
-                print(f"Error fetching playtime from database: {e}")
-                import traceback
-                traceback.print_exc()
-            
+            player_card_bytes, playtime_chart_buffer = await asyncio.gather(
+                build_recruitment_player_card(player_data, selected_uuid),
+                build_recruitment_playtime_chart(player_data.get('username', username)),
+            )
+
             # Calculate suspiciousness
             sus_data = SuspiciousnessCalculator.calculate(player_data)
             

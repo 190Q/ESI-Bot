@@ -5,7 +5,7 @@ import os
 import json
 import sqlite3
 import aiohttp
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from utils.permissions import has_roles
@@ -21,6 +21,7 @@ REQUIRED_ROLES = [
 ]
 
 ASPECTS_FILE = DATA_DIR / "aspects.json"
+ASPECT_WAIT = timedelta(days=7)
 
 RANK_PRIORITY = {'owner': 6, 'chief': 5, 'strategist': 4, 'captain': 3, 'recruiter': 2, 'recruit': 1}
 
@@ -134,7 +135,8 @@ def extract_members_with_graids(guild_data):
                         members[uuid] = {
                             'name': username,
                             'graids': total_graids,
-                            'rank': rank
+                            'rank': rank,
+                            'joined': member_info.get('joined')
                         }
     return members
 
@@ -190,13 +192,53 @@ def update_aspects_data(aspects_data, current_members):
     return aspects_data
 
 
+def add_waiting_members_field(embed, current_members, stored_members, now):
+    waiting = []
+    for uuid, member in current_members.items():
+        if stored_members.get(uuid, {}).get('owed', 0) <= 0:
+            continue
+        joined = member.get('joined')
+        if not isinstance(joined, str):
+            continue
+        try:
+            joined_at = datetime.fromisoformat(joined.replace('Z', '+00:00'))
+        except ValueError:
+            continue
+        if joined_at.utcoffset() is None:
+            continue
+        eligible_at = joined_at + ASPECT_WAIT
+        if now < eligible_at:
+            waiting.append((eligible_at, member['name']))
+
+    title = "Joined Less Than 7 Days Ago"
+    limit = min(1024, 6000 - len(embed) - len(title))
+    value = "No members owed aspects are still waiting."
+    if waiting:
+        lines = []
+        for index, (eligible_at, name) in enumerate(sorted(waiting), start=1):
+            line = f"**{name}** can receive aspects <t:{int(eligible_at.timestamp())}:R>"
+            remaining = len(waiting) - index
+            next_value = "\n".join([*lines, line])
+            if remaining:
+                next_value += f"\n…and {remaining} more"
+            if len(next_value) > limit:
+                lines.append(f"…and {remaining + 1} more")
+                break
+            lines.append(line)
+        value = "\n".join(lines)
+
+    if len(value) <= limit and len(embed.fields) < 25:
+        embed.insert_field_at(len(embed.fields) - 1, name=title, value=value, inline=False)
+
+
 def build_aspects_embed(aspects_data, current_members):
     """Build the embed showing aspect information."""
+    now = datetime.now(timezone.utc)
     embed = discord.Embed(
         title="Guild Raid Aspects",
         description=f"**Total Aspects Available:** {aspects_data['total_aspects']}\n*(2 graids = 1 aspect)*",
         color=0x5865f2,
-        timestamp=datetime.now(timezone.utc)
+        timestamp=now
     )
     
     # Build member list sorted by owed, then rank, then alphabetically
@@ -252,6 +294,7 @@ def build_aspects_embed(aspects_data, current_members):
               f"**Members Tracked:** {len(aspects_data['members'])}",
         inline=False
     )
+    add_waiting_members_field(embed, current_members, aspects_data['members'], now)
     
     return embed
 

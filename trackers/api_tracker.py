@@ -7,6 +7,7 @@ import os
 import asyncio
 import aiohttp
 import json
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, List
@@ -14,6 +15,7 @@ from dotenv import load_dotenv
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from utils.esi_points import save_points, init_points_database
+from utils.claim_wars import record_war_sample
 from utils.api_fetcher import (
     make_api_request,
     fetch_guild_info,
@@ -368,11 +370,18 @@ class FetchAPI:
         if not guild_data:
             return {"error": "Failed to fetch guild information"}
 
+        sampled_at = datetime.now(timezone.utc).timestamp()
         guild_level = guild_data.get('level')
 
         members, member_stats = build_member_stats_from_guild_payload(guild_data, log_prefix="[API]")
         if not members:
             return {"error": "No members found in guild data"}
+
+        if guild_name == "ESI":
+            try:
+                await asyncio.to_thread(record_war_sample, sampled_at, members)
+            except (OSError, sqlite3.Error) as e:
+                print(f"[API] Could not save war counts for claim posts: {e}")
 
         # Save data
         await self.save_data(guild_name, member_stats, guild_level, guild_members=members)

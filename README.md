@@ -322,6 +322,12 @@ Some modules register event listeners instead of commands:
 
 Both `guild_tracker` and `claim_tracker` read their target guild from `data/tracked_guild.json` / `data/guild_territories.json`, which are set up through the bot's `/guild_tracker` and `/claim_tracker` commands. Until a guild is configured they idle.
 
+### Command timing
+
+`data/bot_status.json` includes a `command_timings` summary for up to the latest 64 results per command. Completion time runs from the start of the bot's interaction check through the command handler. Acknowledgement time measures when Discord accepts a defer for `/playtime`, `/warcount`, `/graidcount`, `/view_points`, `/player`, `/sus`, and `/get_uniform`.
+
+The summary shows sample counts and the 95th percentile in milliseconds. A missing acknowledgement measurement appears as `null`. The sample window resets when the bot restarts.
+
 ### `trackers/recover_baseline.py`
 
 A repair tool for `databases/points_baseline.db`. If the tracker was offline long enough for counters to reset (for example a guild raid reset), the baseline can go stale and award spurious ESI points. This script rebuilds the baseline from a known-good `databases/api_tracking/api_*/ESI_*.db` snapshot using the same offset logic as the tracker:

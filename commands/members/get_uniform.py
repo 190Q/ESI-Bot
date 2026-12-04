@@ -12,6 +12,7 @@ import sqlite3
 from utils.permissions import has_roles
 from utils.paths import DATA_DIR
 from utils import errors
+from utils.command_timing import defer_with_timing
 
 USERNAME_MATCHES_PATH = DATA_DIR / "username_matches.json"
 WYNNCRAFT_KEY_11 = os.getenv('WYNNCRAFT_KEY_11')
@@ -227,7 +228,7 @@ def setup(bot, has_required_role, config):
             await errors.NO_PERMISSION.send(interaction)
             return
         
-        await interaction.response.defer()
+        await defer_with_timing(interaction)
         
         minecraft_username = username
         target_user = interaction.user # Default to the user who triggered the command

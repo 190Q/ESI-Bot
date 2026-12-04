@@ -22,6 +22,7 @@ except ImportError:
         pass  # Fallback if diagnostics not available
 
 from utils.status import BOT_STATUS_PATH, HEARTBEAT_INTERVAL_SECONDS, write_status
+from utils.command_timing import CommandTimings
 
 # Import player stats scheduler
 try:
@@ -139,6 +140,7 @@ def write_bot_status(bot=None, **overrides):
             fields["members_cached"] = sum(len(guild.members) for guild in bot.guilds)
             fields["latency_ms"] = round(latency * 1000, 1) if latency and latency > 0 else None
             fields["command_modules"] = len(getattr(bot, "_loaded_command_modules", None) or {})
+            fields["command_timings"] = bot.command_timings.summary()
         except Exception:
             pass
     fields.update(overrides)
@@ -205,6 +207,7 @@ class MultiLangBot(commands.Bot):
     def __init__(self):
         super().__init__(command_prefix='!', intents=intents)
         self.wynncraft_api = WynncraftAPI
+        self.command_timings = CommandTimings()
         self.should_restart = False
         
         # Stability tracking
@@ -222,6 +225,8 @@ class MultiLangBot(commands.Bot):
         
     async def global_interaction_check(self, interaction: discord.Interaction) -> bool:
         """Global check for all interactions - checks if user is banned from command"""
+        if interaction.type is discord.InteractionType.application_command:
+            self.command_timings.start(interaction)
         try:
             # Import ban checker from bot root directory
             from utils.bans import is_user_banned
@@ -274,10 +279,10 @@ class MultiLangBot(commands.Bot):
         command has finished without raising. A command that raises is counted
         by the tree error handler instead, so nothing is counted twice.
         """
+        name = getattr(command, "qualified_name", None) or getattr(command, "name", "unknown")
+        self.command_timings.finish(interaction, name)
         try:
             from utils.usage import record_command
-
-            name = getattr(command, "qualified_name", None) or getattr(command, "name", "unknown")
             record_command(
                 name,
                 user_id=getattr(interaction.user, "id", None),
@@ -858,6 +863,9 @@ def create_bot():
                 )
             except:
                 print("[ERROR] Could not send error message to user")
+        command = interaction.command
+        name = getattr(command, "qualified_name", None) or getattr(command, "name", "unknown")
+        bot.command_timings.finish(interaction, name, failed=True)
     
     @bot.tree.command(name='reload', description='Reload all commands (Owner only)')
     async def reload_commands(interaction: discord.Interaction):

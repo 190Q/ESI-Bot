@@ -2,7 +2,14 @@ import os
 import sqlite3
 import json
 import re
+from contextlib import closing
 from pathlib import Path
+from stat import S_ISREG
+from threading import Lock
+from time import monotonic
+from typing import NamedTuple
+
+from utils.coverage_utils import is_coverage_db, is_usable_snapshot_db
 
 BOT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = BOT_ROOT / "data"
@@ -11,19 +18,52 @@ API_TRACKING_DIR = DB_DIR / "api_tracking"
 POINTS_DB = DB_DIR / "esi_points.db"
 USERNAME_MATCHES = DATA_DIR / "username_matches.json"
 TRACKED_GUILD = DATA_DIR / "tracked_guild.json"
+SNAPSHOT_CACHE_SECONDS = 15
+
+
+class SnapshotCatalog(NamedTuple):
+    folder: Path
+    expires_at: float
+    paths: tuple[Path, ...]
+    latest: Path | None
+
+
+_catalog: SnapshotCatalog | None = None
+_catalog_lock = Lock()
 
 _UUID_RE = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
     re.IGNORECASE,
 )
 
-def _get_latest_api_db() -> Path | None:
-    if not API_TRACKING_DIR.exists():
-        return None
-    from utils.coverage_utils import is_coverage_db, newest_usable_snapshot_dbs
-    all_dbs = [p for p in API_TRACKING_DIR.rglob("*.db") if not is_coverage_db(p) and p.is_file()]
-    usable = newest_usable_snapshot_dbs(all_dbs, limit=1)
-    return usable[0] if usable else None
+def _get_snapshot_catalog() -> SnapshotCatalog:
+    global _catalog
+    with _catalog_lock:
+        folder = API_TRACKING_DIR
+        if _catalog and _catalog.folder == folder and monotonic() < _catalog.expires_at:
+            if _catalog.latest is None or _catalog.latest.is_file():
+                return _catalog
+
+        snapshots = []
+        for path in folder.rglob("*.db"):
+            if is_coverage_db(path):
+                continue
+            try:
+                info = path.stat()
+            except OSError:
+                continue
+            if info.st_size and S_ISREG(info.st_mode):
+                snapshots.append((info.st_mtime, path))
+
+        paths = tuple(path for _, path in sorted(snapshots, key=lambda item: item[0], reverse=True))
+        latest = next((path for path in paths if is_usable_snapshot_db(path)), None)
+        _catalog = SnapshotCatalog(folder, monotonic() + SNAPSHOT_CACHE_SECONDS, paths, latest)
+        return _catalog
+
+
+def _open_snapshot(path):
+    # A cached path might have been pruned between listing and opening it.
+    return closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True))
 
 def _fetch_uuid_online(username: str) -> tuple[str | None, str | None]:
     """Fetch UUID and canonical username from Wynncraft API or Mojang API."""
@@ -72,15 +112,15 @@ def resolve_player_identity(username_or_uuid: str) -> tuple[str | None, str, lis
     aliases = {raw_lower}
 
     # 1. Check latest api_tracking DB, and recent historical snapshots if not found
-    latest_db = _get_latest_api_db()
+    catalog = _get_snapshot_catalog()
+    latest_db = catalog.latest
     if latest_db:
         try:
-            conn = sqlite3.connect(latest_db)
-            if is_uuid:
-                row = conn.execute("SELECT uuid, username FROM player_stats WHERE LOWER(uuid) = LOWER(?) LIMIT 1", (raw,)).fetchone()
-            else:
-                row = conn.execute("SELECT uuid, username FROM player_stats WHERE LOWER(username) = LOWER(?) LIMIT 1", (raw,)).fetchone()
-            conn.close()
+            with _open_snapshot(latest_db) as conn:
+                if is_uuid:
+                    row = conn.execute("SELECT uuid, username FROM player_stats WHERE LOWER(uuid) = LOWER(?) LIMIT 1", (raw,)).fetchone()
+                else:
+                    row = conn.execute("SELECT uuid, username FROM player_stats WHERE LOWER(username) = LOWER(?) LIMIT 1", (raw,)).fetchone()
             if row:
                 if row[0]:
                     resolved_uuid = row[0]
@@ -90,24 +130,13 @@ def resolve_player_identity(username_or_uuid: str) -> tuple[str | None, str, lis
         except Exception:
             pass
 
-    if not resolved_uuid and not is_uuid and API_TRACKING_DIR.exists():
-        from utils.coverage_utils import is_coverage_db, is_empty_snapshot_db
-        all_dbs = sorted(
-            [
-                p
-                for p in API_TRACKING_DIR.rglob("*.db")
-                if not is_coverage_db(p) and p.is_file() and not is_empty_snapshot_db(p)
-            ],
-            key=lambda p: p.stat().st_mtime,
-            reverse=True,
-        )
-        for db_path in all_dbs[:50]:
+    if not resolved_uuid and not is_uuid:
+        for db_path in catalog.paths[:50]:
+            if db_path == latest_db:
+                continue
             try:
-                conn = sqlite3.connect(db_path)
-                try:
+                with _open_snapshot(db_path) as conn:
                     row = conn.execute("SELECT uuid, username FROM player_stats WHERE LOWER(username) = LOWER(?) LIMIT 1", (raw,)).fetchone()
-                finally:
-                    conn.close()
             except Exception:
                 # An unreadable snapshot must not stop the search
                 continue
@@ -220,16 +249,13 @@ def resolve_player_identity(username_or_uuid: str) -> tuple[str | None, str, lis
                 pass
 
         # From historical api_tracking snapshots
-        if API_TRACKING_DIR.exists():
+        if latest_db:
             try:
-                latest_db = _get_latest_api_db()
-                if latest_db:
-                    conn = sqlite3.connect(latest_db)
+                with _open_snapshot(latest_db) as conn:
                     rows = conn.execute("SELECT DISTINCT username FROM player_stats WHERE LOWER(uuid) = LOWER(?)", (resolved_uuid,)).fetchall()
                     for r in rows:
                         if r and r[0]:
                             aliases.add(r[0].lower())
-                    conn.close()
             except Exception:
                 pass
 

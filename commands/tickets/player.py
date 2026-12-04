@@ -859,6 +859,10 @@ class PlayerCardImageGenerator:
 
     @classmethod
     async def generate(cls, card_data: Dict, skin_bytes: Optional[bytes] = None) -> io.BytesIO:
+        return await asyncio.to_thread(cls._render, card_data, skin_bytes)
+
+    @classmethod
+    def _render(cls, card_data: Dict, skin_bytes: Optional[bytes]) -> io.BytesIO:
         img = cls._background()
         draw = ImageDraw.Draw(img, "RGBA")
 
@@ -918,15 +922,16 @@ def setup(bot, has_required_role, config):
                 )
                 return
 
-            cape_bytes, guild_xp = await asyncio.gather(
-                WynncraftAPI.fetch_wynntils_cape(str(player_data.get("uuid") or "")),
-                WynncraftAPI.fetch_guild_contribution(player_data),
-            )
+            player_uuid = str(player_data.get("uuid") or "")
+            display_name = str(player_data.get("username") or username)
 
-            skin_bytes = await WynncraftAPI.fetch_skin(
-                str(player_data.get("uuid") or ""),
-                str(player_data.get("username") or username),
-                cape_bytes=cape_bytes,
+            async def load_skin():
+                cape_bytes = await WynncraftAPI.fetch_wynntils_cape(player_uuid)
+                return await WynncraftAPI.fetch_skin(player_uuid, display_name, cape_bytes=cape_bytes)
+
+            skin_bytes, guild_xp = await asyncio.gather(
+                load_skin(),
+                WynncraftAPI.fetch_guild_contribution(player_data),
             )
 
             card_data = build_card_data(player_data, guild_xp=guild_xp)

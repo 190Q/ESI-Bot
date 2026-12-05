@@ -395,9 +395,13 @@ def load_forwarded_apps():
 
 def save_forwarded_apps(apps):
     """Save forwarded applications to JSON file"""
+    try:
+        previous = load_forwarded_apps() if FORWARDED_APPS_FILE.exists() else None
+    except (OSError, ValueError):
+        previous = None
     with open(FORWARDED_APPS_FILE, 'w') as f:
         json.dump(apps, f, indent=4)
-    sync_applications(apps)
+    sync_applications(apps, previous=previous)
 
 def save_forwarded_app(channel_id: int, message_id: int, user_id: int, app_type: str, parent_message_id: int = None, ticket_channel_id: int = None, threshold: int = None):
     """Save a forwarded application to the database"""

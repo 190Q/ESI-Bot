@@ -101,32 +101,30 @@ def save_territory_data(guild_info, territories, history):
         raise
 
 
-async def fetch_territories():
+async def fetch_territories(session: aiohttp.ClientSession):
     """Fetch territory data from Wynncraft API"""
     headers = {
         "apikey": WYNNCRAFT_API_KEY
     }
     
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(TERRITORY_API_URL, headers=headers) as response:
-                if response.status == 200:
-                    try:
-                        raw_text = await response.text()
-                        raw_data = json.loads(raw_text, strict=False)
-                        filtered_data = {}
-                        for k, v in raw_data.items():
-                            if k is not None and v is not None:
-                                filtered_data[k] = v
-                        return filtered_data
-                    except Exception as e:
-                        print(f"[CLAIM] JSON parsing error: {e}")
-                        import traceback
-                        traceback.print_exc()
-                        return None
-                else:
-                    print(f"[CLAIM] Failed to fetch territories: {response.status}")
+        async with session.get(TERRITORY_API_URL, headers=headers) as response:
+            if response.status == 200:
+                try:
+                    raw_text = await response.text()
+                    raw_data = json.loads(raw_text, strict=False)
+                    filtered_data = {}
+                    for k, v in raw_data.items():
+                        if k is not None and v is not None:
+                            filtered_data[k] = v
+                    return filtered_data
+                except Exception as e:
+                    print(f"[CLAIM] JSON parsing error: {e}")
+                    import traceback
+                    traceback.print_exc()
                     return None
+            print(f"[CLAIM] Failed to fetch territories: {response.status}")
+            return None
     except Exception as e:
         print(f"[CLAIM] Request error: {e}")
         import traceback
@@ -193,7 +191,7 @@ def count_guild_territories(data, guild_uuid):
     return count
 
 
-async def run_once():
+async def run_once(session: aiohttp.ClientSession | None = None):
     """Run a single territory tracking cycle"""
     global tracked_guild, previous_territories, territory_history, last_full_snapshot, has_baseline
     
@@ -201,7 +199,11 @@ async def run_once():
         return False
     
     try:
-        data = await fetch_territories()
+        if session is None:
+            async with aiohttp.ClientSession() as client:
+                data = await fetch_territories(client)
+        else:
+            data = await fetch_territories(session)
         
         if data:
             current_territories = get_guild_territories(data, tracked_guild)
@@ -320,10 +322,11 @@ async def run_loop():
     
     print("[CLAIM] Starting claim tracker...")
     
-    while True:
-        if tracked_guild:
-            await run_once()
-        await asyncio.sleep(DELAY)
+    async with aiohttp.ClientSession() as session:
+        while True:
+            if tracked_guild:
+                await run_once(session)
+            await asyncio.sleep(DELAY)
 
 
 def teardown(bot_instance):

@@ -837,14 +837,20 @@ async def check_stale_applications(bot):
                                 # Regular channel - reply to the application message
                                 await message.reply(reminder_text)
                             
-                            # Update last notification timestamp
-                            apps[message_id]['last_stale_notification'] = current_time
-                            save_forwarded_apps(apps)
+                            # Votes and new applications may have arrived while Discord was replying.
+                            latest_apps = load_forwarded_apps()
+                            latest_app = latest_apps.get(message_id)
+                            if latest_app and latest_app.get('channel_id') == app_data['channel_id']:
+                                latest_app['last_stale_notification'] = current_time
+                                save_forwarded_apps(latest_apps)
                             
                         except discord.NotFound:
                             # Message was deleted, remove from tracking
-                            del apps[message_id]
-                            save_forwarded_apps(apps)
+                            latest_apps = load_forwarded_apps()
+                            latest_app = latest_apps.get(message_id)
+                            if latest_app and latest_app.get('channel_id') == app_data['channel_id']:
+                                del latest_apps[message_id]
+                                save_forwarded_apps(latest_apps)
                         except Exception as e:
                             print(f"Error sending stale reminder for {message_id}: {e}")
                     

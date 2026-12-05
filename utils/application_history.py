@@ -6,8 +6,8 @@ flow deletes entries - so everything the panel wants to report over time (who
 voted, how an application ended, how many arrived in a week) disappeared the
 moment a ticket closed.
 
-sync_applications() mirrors the JSON into application_history.db after every
-save. Applications are never deleted: one that drops out of the JSON is marked
+sync_applications() mirrors changes from the JSON into application_history.db.
+Applications are never deleted: one that drops out of the JSON is marked
 closed and keeps its last known state. Each vote is one row keyed on
 (application, voter) holding the time the vote was first seen, so withdrawing a
 vote removes that row without disturbing the others.
@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from utils.paths import DB_DIR
 
 HISTORY_DB = DB_DIR / "application_history.db"
+_reconcile_needed = False
 
 _SCHEMA = (
     """
@@ -109,30 +110,42 @@ def _sync_votes(cursor, message_id, app, now):
         )
 
 
-def sync_applications(apps):
-    """Mirror the forwarded-applications JSON into the history database.
+def _applications_by_message_id(apps):
+    return {
+        str(app.get("message_id") or key): app
+        for key, app in apps.items()
+        if isinstance(app, dict)
+    }
 
-    Safe to call on every save: it is a handful of upserts over the open
-    applications, and it is the only writer of this database.
-    """
+
+def sync_applications(apps, *, previous=None):
+    """Mirror changed applications, or reconcile everything on startup or after an error."""
+    global _reconcile_needed
     if not isinstance(apps, dict):
         return
+
+    current = _applications_by_message_id(apps)
+    removed = None
+    if isinstance(previous, dict) and not _reconcile_needed:
+        old = _applications_by_message_id(previous)
+        changed = {message_id: app for message_id, app in current.items() if old.get(message_id) != app}
+        removed = old.keys() - current.keys()
+        if not changed and not removed:
+            return
+    else:
+        changed = current
+
     now = datetime.now(timezone.utc).timestamp()
     try:
         conn = _connect()
     except sqlite3.Error as exc:
+        _reconcile_needed = True
         print(f"[HISTORY] Could not open {HISTORY_DB}: {exc}")
         return
 
     try:
         cursor = conn.cursor()
-        seen = []
-        for key, app in apps.items():
-            if not isinstance(app, dict):
-                continue
-            message_id = str(app.get("message_id") or key)
-            seen.append(message_id)
-
+        for message_id, app in changed.items():
             approve_count = _as_int(app.get("approve_count"))
             if approve_count is None:
                 approve_count = len(app.get("approve_voters") or [])
@@ -178,21 +191,17 @@ def sync_applications(apps):
             )
             _sync_votes(cursor, message_id, app, now)
 
-        # Anything the JSON no longer holds has been closed or dropped.
-        if seen:
-            marks = ",".join("?" * len(seen))
-            cursor.execute(
-                "UPDATE applications SET closed_at = ? WHERE closed_at IS NULL"
-                " AND message_id NOT IN (" + marks + ")",
-                tuple([now] + seen),
-            )
-        else:
-            cursor.execute(
-                "UPDATE applications SET closed_at = ? WHERE closed_at IS NULL",
-                (now,),
-            )
+        if removed is None:
+            open_ids = {row[0] for row in cursor.execute("SELECT message_id FROM applications WHERE closed_at IS NULL")}
+            removed = open_ids - current.keys()
+        cursor.executemany(
+            "UPDATE applications SET closed_at = ? WHERE message_id = ? AND closed_at IS NULL",
+            ((now, message_id) for message_id in removed),
+        )
         conn.commit()
+        _reconcile_needed = False
     except sqlite3.Error as exc:
+        _reconcile_needed = True
         print(f"[HISTORY] Failed to record applications: {exc}")
     finally:
         conn.close()

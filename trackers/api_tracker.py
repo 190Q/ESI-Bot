@@ -14,7 +14,7 @@ from typing import Optional, Dict, List
 from dotenv import load_dotenv
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from utils.esi_points import save_points, init_points_database
+from utils.esi_points import init_points_database
 from utils.claim_wars import record_war_sample
 from utils.api_fetcher import (
     make_api_request,
@@ -192,7 +192,6 @@ def award_points_from_diff(member_stats: list, guild_members: list):
         guild_members,
         POINTS_BASELINE_DB,
         API_TRACKING_FOLDER,
-        save_points,
     )
 
 

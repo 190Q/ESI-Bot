@@ -7,7 +7,7 @@ import json
 import sqlite3
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from utils.claim_wars import complete_claim_post_edits, get_claim_post_edits, remember_claim_post
+from utils.claim_wars import claim_time, complete_claim_post_edits, get_claim_post_edits, remember_claim_post
 from utils.permissions import has_roles
 from utils import errors
 
@@ -61,22 +61,26 @@ async def send_claim_notification(channel, event_info, track_wars=False):
         to_guild = event_info.get("to_guild", "Unknown")
         held_for = event_info.get("held_for", "Unknown")
         
-        # Calculate cooldown end (10 minutes from now)
-        cooldown_end = datetime.now(timezone.utc) + timedelta(minutes=10)
+        captured_at = claim_time(event_info)
+        event_time = (
+            datetime.fromtimestamp(captured_at, timezone.utc)
+            if captured_at is not None else datetime.now(timezone.utc)
+        )
+        cooldown_end = event_time + timedelta(minutes=10)
         cooldown_timestamp = f"<t:{int(cooldown_end.timestamp())}:R>"
         
         if event_type == "Territory Lost":
             embed = discord.Embed(
                 title="🔴 Territory Lost",
                 color=0xFF0000,
-                timestamp=datetime.now(timezone.utc)
+                timestamp=event_time
             )
             embed.description = f"**{territory}**\n{from_guild} -> {to_guild}\nHeld for: **{held_for}**\nOff cooldown {cooldown_timestamp}"
         elif event_type == "Territory Captured":
             embed = discord.Embed(
                 title="🟢 Territory Captured",
                 color=0x00FF00,
-                timestamp=datetime.now(timezone.utc)
+                timestamp=event_time
             )
             embed.description = f"**{territory}**\n{from_guild} -> {to_guild}\nHeld for: **{held_for}**\nOff cooldown {cooldown_timestamp}"
         else:

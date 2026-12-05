@@ -7,7 +7,9 @@ import statistics
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import Callable, Dict, Optional, Union
+from typing import Dict, Optional, Union
+
+from utils.esi_points import automatic_award_transaction, save_points
 from utils.coverage_utils import (
     PARTIAL_SNAPSHOT_SUFFIX,
     coverage_db_path_for_day,
@@ -665,7 +667,6 @@ def award_points_from_diff(
     guild_members: list,
     points_baseline_db: PathLike,
     api_tracking_folder: PathLike,
-    save_points_func: Callable,
     max_new_wars_per_cycle: int = MAX_NEW_WARS_PER_CYCLE,
     max_new_graids_per_cycle: int = MAX_NEW_GRAIDS_PER_CYCLE,
     stale_offset_rebase_threshold: int = STALE_OFFSET_REBASE_THRESHOLD,
@@ -702,193 +703,191 @@ def award_points_from_diff(
             "guild-raid EP awards will be skipped."
         )
 
-    conn = sqlite3.connect(str(_as_path(points_baseline_db)))
-    c = conn.cursor()
+    with automatic_award_transaction(_as_path(points_baseline_db)) as conn:
+        c = conn.cursor()
 
-    # Detect a cold start after the tracker was stopped for a while. On the
-    # first cycle back, counters legitimately look "dropped" (a graid season
-    # reset, fault offsets carried forward, etc.), so we silently re-baseline
-    # instead of warning and holding a stale-high baseline. A missing record
-    # (first run ever / pre-existing baseline) is also treated as a cold start.
-    now = datetime.now(timezone.utc)
-    last_run = _read_last_award_run(conn)
-    if last_run is None:
-        cold_start_after_downtime = True
-        print(
-            f"{log_prefix} No previous run recorded; re-baselining any dropped "
-            f"counters silently for this cycle."
-        )
-    elif (now - last_run).total_seconds() > downtime_rebase_threshold_seconds:
-        cold_start_after_downtime = True
-        gap_minutes = (now - last_run).total_seconds() / 60
-        print(
-            f"{log_prefix} Detected tracker downtime (~{gap_minutes:.0f} min since last run); "
-            f"re-baselining dropped counters silently for this cycle."
-        )
-    else:
-        cold_start_after_downtime = False
-    recovery_start_day = now.date()
-    recovery_end_day = now.date()
-    recovery_span_days = 1
-    if cold_start_after_downtime and isinstance(last_run, datetime):
-        recovery_start_day = last_run.astimezone(timezone.utc).date() + timedelta(days=1)
-        if recovery_start_day > recovery_end_day:
-            recovery_start_day = recovery_end_day
-        recovery_span_days = max(1, (recovery_end_day - recovery_start_day).days + 1)
-    recovered_graid_markers = {}
-
-    awarded_war_ep = 0
-    awarded_graid_ep = 0
-    awarded_players = set()
-
-    for stats in member_stats:
-        uuid = stats.get("uuid")
-        username = stats.get("username")
-        if not uuid or not username:
-            continue
-
-        current_wars = stats.get("wars", 0) or 0
-        current_graids = graids_by_uuid.get(uuid, 0)
-
-        c.execute("SELECT wars, total_graids FROM baseline WHERE uuid = ?", (uuid,))
-        row = c.fetchone()
-
-        if row is None:
-            c.execute(
-                "INSERT INTO baseline (uuid, username, wars, total_graids) VALUES (?, ?, ?, ?)",
-                (uuid, username, current_wars, current_graids),
+        # Detect a cold start after the tracker was stopped for a while. On the
+        # first cycle back, counters legitimately look "dropped" (a graid season
+        # reset, fault offsets carried forward, etc.), so we silently re-baseline
+        # instead of warning and holding a stale-high baseline. A missing record
+        # (first run ever / pre-existing baseline) is also treated as a cold start.
+        now = datetime.now(timezone.utc)
+        last_run = _read_last_award_run(conn)
+        if last_run is None:
+            cold_start_after_downtime = True
+            print(
+                f"{log_prefix} No previous run recorded; re-baselining any dropped "
+                f"counters silently for this cycle."
             )
-            continue
-
-        prev_wars, prev_graids = row
-        stale_offset = graid_stale_offset_by_uuid.get(uuid, False)
-        baseline_wars = prev_wars
-        baseline_graids = prev_graids
-
-        if current_wars < prev_wars:
-            if cold_start_after_downtime:
-                # Restart after downtime: accept the current value as the new
-                # baseline without warning or awarding retroactively.
-                new_wars = 0
-                baseline_wars = current_wars
-            else:
-                print(
-                    f"{log_prefix}[WARN] {username}: wars counter dropped "
-                    f"({prev_wars} -> {current_wars}); keeping previous baseline."
-                )
-                new_wars = 0
+        elif (now - last_run).total_seconds() > downtime_rebase_threshold_seconds:
+            cold_start_after_downtime = True
+            gap_minutes = (now - last_run).total_seconds() / 60
+            print(
+                f"{log_prefix} Detected tracker downtime (~{gap_minutes:.0f} min since last run); "
+                f"re-baselining dropped counters silently for this cycle."
+            )
         else:
-            new_wars = current_wars - prev_wars
-            baseline_wars = current_wars
+            cold_start_after_downtime = False
+        recovery_start_day = now.date()
+        recovery_end_day = now.date()
+        recovery_span_days = 1
+        if cold_start_after_downtime and isinstance(last_run, datetime):
+            recovery_start_day = last_run.astimezone(timezone.utc).date() + timedelta(days=1)
+            if recovery_start_day > recovery_end_day:
+                recovery_start_day = recovery_end_day
+            recovery_span_days = max(1, (recovery_end_day - recovery_start_day).days + 1)
+        recovered_graid_markers = {}
 
-        if current_graids < prev_graids:
-            if cold_start_after_downtime:
-                # Restart after downtime: accept the current value as the new
-                # baseline without warning or awarding retroactively.
-                new_graids = 0
-                baseline_graids = current_graids
-            else:
-                print(
-                    f"{log_prefix}[WARN] {username}: guild-raid counter dropped "
-                    f"({prev_graids} -> {current_graids}); keeping previous baseline."
-                )
-                new_graids = 0
-        else:
-            new_graids = current_graids - prev_graids
-            baseline_graids = current_graids
+        awarded_war_ep = 0
+        awarded_graid_ep = 0
+        awarded_players = set()
 
-        if new_wars > max_new_wars_per_cycle:
-            print(
-                f"{log_prefix}[WARN] {username}: +{new_wars} new wars exceeds "
-                f"cap of {max_new_wars_per_cycle}; rebasing without retroactive award."
-            )
-            new_wars = 0
-            baseline_wars = max(baseline_wars, current_wars)
-
-        if stale_offset and prev_graids == 0 and current_graids >= stale_offset_rebase_threshold:
-            print(
-                f"{log_prefix}[WARN] {username}: stale-offset recovery rebasing guild-raid baseline "
-                f"to {current_graids} without retroactive award."
-            )
-            new_graids = 0
-            baseline_graids = max(baseline_graids, current_graids)
-
-        player = [{"uuid": uuid, "username": username}]
-        player_rank = rank_by_uuid.get(uuid, "")
-
-        if new_wars > 0:
-            save_points_func(player, new_wars * 1, reason="War", rank_at_cycle_start=player_rank)
-            print(f"{log_prefix} {username}: +{new_wars} war point(s)")
-            awarded_war_ep += new_wars
-            awarded_players.add(uuid)
-
-        if new_graids > max_new_graids_per_cycle:
-            print(
-                f"{log_prefix}[WARN] {username}: +{new_graids} new raids exceeds "
-                f"cap of {max_new_graids_per_cycle}; awarding full delta."
-            )
-
-        if new_graids > 0:
-            graid_ep = new_graids * 10
-            save_points_func(player, graid_ep, reason="Guild Raid", rank_at_cycle_start=player_rank)
-            print(f"{log_prefix} {username}: +{graid_ep} guild raid point(s) ({new_graids} new raid(s))")
-            awarded_graid_ep += graid_ep
-            awarded_players.add(uuid)
-        if cold_start_after_downtime and new_graids > max_new_graids_per_cycle:
-            marker_key = username.lower().strip()
-            if marker_key:
-                marker = recovered_graid_markers.get(marker_key)
-                if marker is None:
-                    recovered_graid_markers[marker_key] = {
-                        "uuid": uuid,
-                        "username": username,
-                        "total_graids": int(new_graids),
-                    }
-                else:
-                    marker["total_graids"] += int(new_graids)
-
-        c.execute(
-            "UPDATE baseline SET username = ?, wars = ?, total_graids = ? WHERE uuid = ?",
-            (username, baseline_wars, baseline_graids, uuid),
-        )
-    if cold_start_after_downtime:
-        start_day_iso = recovery_start_day.isoformat()
-        end_day_iso = recovery_end_day.isoformat()
-        c.execute(
-            "DELETE FROM recovered_graid_allocations WHERE start_day = ? AND end_day = ?",
-            (start_day_iso, end_day_iso),
-        )
-        inserted_markers = 0
-        for marker in recovered_graid_markers.values():
-            total_graids = int(marker.get("total_graids", 0) or 0)
-            if total_graids <= 0:
+        for stats in member_stats:
+            uuid = stats.get("uuid")
+            username = stats.get("username")
+            if not uuid or not username:
                 continue
-            c.execute(
-                """
-                INSERT INTO recovered_graid_allocations
-                    (uuid, username, start_day, end_day, span_days, total_graids, generated_at_utc)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    marker.get("uuid"),
-                    marker.get("username"),
-                    start_day_iso,
-                    end_day_iso,
-                    recovery_span_days,
-                    total_graids,
-                    now.isoformat(),
-                ),
-            )
-            inserted_markers += 1
-        if inserted_markers > 0:
-            print(
-                f"{log_prefix} Recorded {inserted_markers} recovered guild-raid marker(s) "
-                f"for {start_day_iso} -> {end_day_iso}."
-            )
 
-    _write_last_award_run(conn, now)
-    conn.commit()
-    conn.close()
+            current_wars = stats.get("wars", 0) or 0
+            current_graids = graids_by_uuid.get(uuid, 0)
+
+            c.execute("SELECT wars, total_graids FROM baseline WHERE uuid = ?", (uuid,))
+            row = c.fetchone()
+
+            if row is None:
+                c.execute(
+                    "INSERT INTO baseline (uuid, username, wars, total_graids) VALUES (?, ?, ?, ?)",
+                    (uuid, username, current_wars, current_graids),
+                )
+                continue
+
+            prev_wars, prev_graids = row
+            stale_offset = graid_stale_offset_by_uuid.get(uuid, False)
+            baseline_wars = prev_wars
+            baseline_graids = prev_graids
+
+            if current_wars < prev_wars:
+                if cold_start_after_downtime:
+                    # Restart after downtime: accept the current value as the new
+                    # baseline without warning or awarding retroactively.
+                    new_wars = 0
+                    baseline_wars = current_wars
+                else:
+                    print(
+                        f"{log_prefix}[WARN] {username}: wars counter dropped "
+                        f"({prev_wars} -> {current_wars}); keeping previous baseline."
+                    )
+                    new_wars = 0
+            else:
+                new_wars = current_wars - prev_wars
+                baseline_wars = current_wars
+
+            if current_graids < prev_graids:
+                if cold_start_after_downtime:
+                    # Restart after downtime: accept the current value as the new
+                    # baseline without warning or awarding retroactively.
+                    new_graids = 0
+                    baseline_graids = current_graids
+                else:
+                    print(
+                        f"{log_prefix}[WARN] {username}: guild-raid counter dropped "
+                        f"({prev_graids} -> {current_graids}); keeping previous baseline."
+                    )
+                    new_graids = 0
+            else:
+                new_graids = current_graids - prev_graids
+                baseline_graids = current_graids
+
+            if new_wars > max_new_wars_per_cycle:
+                print(
+                    f"{log_prefix}[WARN] {username}: +{new_wars} new wars exceeds "
+                    f"cap of {max_new_wars_per_cycle}; rebasing without retroactive award."
+                )
+                new_wars = 0
+                baseline_wars = max(baseline_wars, current_wars)
+
+            if stale_offset and prev_graids == 0 and current_graids >= stale_offset_rebase_threshold:
+                print(
+                    f"{log_prefix}[WARN] {username}: stale-offset recovery rebasing guild-raid baseline "
+                    f"to {current_graids} without retroactive award."
+                )
+                new_graids = 0
+                baseline_graids = max(baseline_graids, current_graids)
+
+            player = [{"uuid": uuid, "username": username}]
+            player_rank = rank_by_uuid.get(uuid, "")
+
+            if new_wars > 0:
+                save_points(player, new_wars, reason="War", rank_at_cycle_start=player_rank, connection=conn)
+                print(f"{log_prefix} {username}: +{new_wars} war point(s)")
+                awarded_war_ep += new_wars
+                awarded_players.add(uuid)
+
+            if new_graids > max_new_graids_per_cycle:
+                print(
+                    f"{log_prefix}[WARN] {username}: +{new_graids} new raids exceeds "
+                    f"cap of {max_new_graids_per_cycle}; awarding full delta."
+                )
+
+            if new_graids > 0:
+                graid_ep = new_graids * 10
+                save_points(player, graid_ep, reason="Guild Raid", rank_at_cycle_start=player_rank, connection=conn)
+                print(f"{log_prefix} {username}: +{graid_ep} guild raid point(s) ({new_graids} new raid(s))")
+                awarded_graid_ep += graid_ep
+                awarded_players.add(uuid)
+            if cold_start_after_downtime and new_graids > max_new_graids_per_cycle:
+                marker_key = username.lower().strip()
+                if marker_key:
+                    marker = recovered_graid_markers.get(marker_key)
+                    if marker is None:
+                        recovered_graid_markers[marker_key] = {
+                            "uuid": uuid,
+                            "username": username,
+                            "total_graids": int(new_graids),
+                        }
+                    else:
+                        marker["total_graids"] += int(new_graids)
+
+            c.execute(
+                "UPDATE baseline SET username = ?, wars = ?, total_graids = ? WHERE uuid = ?",
+                (username, baseline_wars, baseline_graids, uuid),
+            )
+        if cold_start_after_downtime:
+            start_day_iso = recovery_start_day.isoformat()
+            end_day_iso = recovery_end_day.isoformat()
+            c.execute(
+                "DELETE FROM recovered_graid_allocations WHERE start_day = ? AND end_day = ?",
+                (start_day_iso, end_day_iso),
+            )
+            inserted_markers = 0
+            for marker in recovered_graid_markers.values():
+                total_graids = int(marker.get("total_graids", 0) or 0)
+                if total_graids <= 0:
+                    continue
+                c.execute(
+                    """
+                    INSERT INTO recovered_graid_allocations
+                        (uuid, username, start_day, end_day, span_days, total_graids, generated_at_utc)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        marker.get("uuid"),
+                        marker.get("username"),
+                        start_day_iso,
+                        end_day_iso,
+                        recovery_span_days,
+                        total_graids,
+                        now.isoformat(),
+                    ),
+                )
+                inserted_markers += 1
+            if inserted_markers > 0:
+                print(
+                    f"{log_prefix} Recorded {inserted_markers} recovered guild-raid marker(s) "
+                    f"for {start_day_iso} -> {end_day_iso}."
+                )
+
+        _write_last_award_run(conn, now)
     print(
         f"{log_prefix} Award summary: total={awarded_war_ep + awarded_graid_ep} EP "
         f"(war={awarded_war_ep}, guild_raid={awarded_graid_ep}) across {len(awarded_players)} player(s)."

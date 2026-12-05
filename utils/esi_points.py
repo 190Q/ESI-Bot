@@ -1,5 +1,6 @@
 import sqlite3
 import uuid as uuid_mod
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone, timedelta
 from utils.paths import DB_DIR
 
@@ -78,8 +79,17 @@ def init_points_database():
 HR_RANKS = {"strategist", "chief", "owner"}
 
 
+@contextmanager
+def automatic_award_transaction(baseline_path):
+    """Commit the tracker baseline and the points it awards together."""
+    with closing(sqlite3.connect(baseline_path)) as conn, conn:
+        conn.execute("ATTACH DATABASE ? AS award_points", (str(POINTS_DB),))
+        conn.execute("BEGIN IMMEDIATE")
+        yield conn
+
+
 def save_points(resolved_players, points, reason: str = "Unknown",
-                rank_at_cycle_start: str | None = None):
+                rank_at_cycle_start: str | None = None, *, connection=None):
     """
     Add points for each resolved player under the current cycle,
     and log a record in their individual history table.
@@ -88,7 +98,18 @@ def save_points(resolved_players, points, reason: str = "Unknown",
     the start of the current cycle (e.g. "strategist").  When provided and
     the player is HR, the dirty-reason logic is applied; otherwise the
     record defaults to clean.
+
+    Automatic awards use the connection from automatic_award_transaction.
     """
+    if connection is not None:
+        _save_points(connection, "award_points", resolved_players, points, reason, rank_at_cycle_start)
+        return
+
+    with closing(sqlite3.connect(POINTS_DB)) as conn, conn:
+        _save_points(conn, "main", resolved_players, points, reason, rank_at_cycle_start)
+
+
+def _save_points(conn, schema, resolved_players, points, reason, rank_at_cycle_start):
     current_cycle = get_cycle_id()
     now = datetime.now(timezone.utc).isoformat()
 
@@ -98,7 +119,6 @@ def save_points(resolved_players, points, reason: str = "Unknown",
         if is_dirty_reason(reason):
             dirty = 1
 
-    conn = sqlite3.connect(POINTS_DB)
     c = conn.cursor()
 
     for player in resolved_players:
@@ -110,8 +130,8 @@ def save_points(resolved_players, points, reason: str = "Unknown",
         dirty_delta = points if dirty else 0
 
         # Upsert into the cycle leaderboard table
-        c.execute("""
-            INSERT INTO esi_points (uuid, username, cycle_id, points, clean_ep, dirty_ep)
+        c.execute(f"""
+            INSERT INTO {schema}.esi_points (uuid, username, cycle_id, points, clean_ep, dirty_ep)
             VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(uuid, cycle_id) DO UPDATE SET
                 username = excluded.username,
@@ -123,7 +143,7 @@ def save_points(resolved_players, points, reason: str = "Unknown",
         # Per-player history table
         table = _player_points_table(uuid)
         c.execute(f"""
-            CREATE TABLE IF NOT EXISTS "{table}" (
+            CREATE TABLE IF NOT EXISTS {schema}."{table}" (
                 record_id TEXT PRIMARY KEY,
                 username TEXT NOT NULL,
                 points_gained INTEGER NOT NULL,
@@ -134,7 +154,7 @@ def save_points(resolved_players, points, reason: str = "Unknown",
             )
         """)
         c.execute(f"""
-            INSERT INTO "{table}" (record_id, username, points_gained, cycle_id, reason, timestamp, is_dirty)
+            INSERT INTO {schema}."{table}" (record_id, username, points_gained, cycle_id, reason, timestamp, is_dirty)
             VALUES (?, ?, ?, ?, ?, ?, ?)
         """, (
             str(uuid_mod.uuid4()),
@@ -145,9 +165,6 @@ def save_points(resolved_players, points, reason: str = "Unknown",
             now,
             dirty,
         ))
-
-    conn.commit()
-    conn.close()
 
 
 def get_claimable_points(uuid: str) -> dict:

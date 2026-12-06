@@ -26,6 +26,7 @@ FILL_REMINDER_HOURS = 24
 JOIN_REMINDER_HOURS = 48
 JOIN_FINAL_REMINDER_HOURS = 72
 JOIN_CLOSE_HOURS = 96
+GUILD_ROSTER_MAX_AGE_SECONDS = 15 * 60
 # Progress saved this recently means the applicant is still filling the form
 FILL_ACTIVITY_GRACE_HOURS = 6
 
@@ -104,22 +105,43 @@ def _hours_since(timestamp, now_ts):
 
 
 def load_guild_members():
-    """Return the usernames and UUIDs currently in the tracked guild."""
+    """Return membership from a recent ESI roster, or None if it is unavailable."""
     data = _load_json(TRACKED_GUILD_FILE, {})
-    members = (data.get("previous_data") or {}).get("members") or {}
+    try:
+        updated_at = datetime.fromisoformat(data.get("last_update"))
+        age = (datetime.now(timezone.utc) - updated_at).total_seconds()
+    except (TypeError, ValueError):
+        return None
+    if not 0 <= age <= GUILD_ROSTER_MAX_AGE_SECONDS:
+        return None
+
+    guild = data.get("previous_data")
+    if not isinstance(guild, dict) or str(guild.get("prefix", "")).upper() != "ESI":
+        return None
+    members = guild.get("members")
+    if not isinstance(members, dict):
+        return None
+
     usernames, uuids = set(), set()
+    member_count = 0
     for rank_members in members.values():
         if not isinstance(rank_members, list):
-            continue
+            return None
         for member in rank_members:
             if not isinstance(member, dict):
-                continue
+                return None
             username = member.get("username")
             uuid = member.get("uuid")
+            if not (username or uuid):
+                return None
+            member_count += 1
             if username:
                 usernames.add(str(username).lower())
             if uuid:
                 uuids.add(str(uuid).lower())
+    expected_count = guild.get("member_count", 0)
+    if not member_count or not isinstance(expected_count, int) or member_count < expected_count:
+        return None
     return usernames, uuids
 
 
@@ -305,11 +327,15 @@ async def _close_stale_acceptance(channel, app, entry, now_ts):
 
 async def _check_join_reminders(bot, apps, state, now_ts, guild_members):
     """Nag accepted members who never joined, then close their ticket."""
+    if guild_members is None:
+        return 0
     sent = 0
     usernames, uuids = guild_members
 
     for app in apps.values():
         if not isinstance(app, dict) or not app.get("join_reminders"):
+            continue
+        if not (app.get("accepted_username") or app.get("accepted_uuid")):
             continue
 
         accepted_at = app.get("accepted_at")

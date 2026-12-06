@@ -395,9 +395,13 @@ def load_forwarded_apps():
 
 def save_forwarded_apps(apps):
     """Save forwarded applications to JSON file"""
+    try:
+        previous = load_forwarded_apps() if FORWARDED_APPS_FILE.exists() else None
+    except (OSError, ValueError):
+        previous = None
     with open(FORWARDED_APPS_FILE, 'w') as f:
         json.dump(apps, f, indent=4)
-    sync_applications(apps)
+    sync_applications(apps, previous=previous)
 
 def save_forwarded_app(channel_id: int, message_id: int, user_id: int, app_type: str, parent_message_id: int = None, ticket_channel_id: int = None, threshold: int = None):
     """Save a forwarded application to the database"""
@@ -837,14 +841,20 @@ async def check_stale_applications(bot):
                                 # Regular channel - reply to the application message
                                 await message.reply(reminder_text)
                             
-                            # Update last notification timestamp
-                            apps[message_id]['last_stale_notification'] = current_time
-                            save_forwarded_apps(apps)
+                            # Votes and new applications may have arrived while Discord was replying.
+                            latest_apps = load_forwarded_apps()
+                            latest_app = latest_apps.get(message_id)
+                            if latest_app and latest_app.get('channel_id') == app_data['channel_id']:
+                                latest_app['last_stale_notification'] = current_time
+                                save_forwarded_apps(latest_apps)
                             
                         except discord.NotFound:
                             # Message was deleted, remove from tracking
-                            del apps[message_id]
-                            save_forwarded_apps(apps)
+                            latest_apps = load_forwarded_apps()
+                            latest_app = latest_apps.get(message_id)
+                            if latest_app and latest_app.get('channel_id') == app_data['channel_id']:
+                                del latest_apps[message_id]
+                                save_forwarded_apps(latest_apps)
                         except Exception as e:
                             print(f"Error sending stale reminder for {message_id}: {e}")
                     

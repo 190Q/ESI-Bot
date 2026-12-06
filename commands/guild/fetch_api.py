@@ -9,7 +9,7 @@ import sqlite3
 from utils.permissions import has_roles
 from utils import errors
 from utils.paths import DATA_DIR, DB_DIR
-from utils.esi_points import save_points, init_points_database
+from utils.esi_points import init_points_database
 from utils.api_fetcher import (
     make_api_request,
     fetch_guild_info,
@@ -101,7 +101,6 @@ def award_points_from_diff(member_stats: list, guild_members: list):
         guild_members,
         POINTS_BASELINE_DB,
         DB_DIR / "api_tracking",
-        save_points,
     )
 
 class FetchAPI:

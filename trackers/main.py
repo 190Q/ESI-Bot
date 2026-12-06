@@ -8,7 +8,10 @@ import signal
 import sys
 import time
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
+
+import aiohttp
 
 # Add parent directory to path for imports
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -226,10 +229,12 @@ async def claim_loop():
             await asyncio.sleep(60)
         return
     
-    while True:
-        if claim_tracker.tracked_guild:
-            await staggered_api_call(claim_run_once, "CLAIM")
-        await asyncio.sleep(CLAIM_DELAY)
+    async with aiohttp.ClientSession() as session:
+        poll_claims = partial(claim_run_once, session)
+        while True:
+            if claim_tracker.tracked_guild:
+                await staggered_api_call(poll_claims, "CLAIM")
+            await asyncio.sleep(CLAIM_DELAY)
 
 async def api_loop():
     """API stats tracker loop"""

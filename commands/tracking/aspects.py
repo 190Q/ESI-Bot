@@ -185,24 +185,19 @@ def update_aspects_data(aspects_data, current_members):
     return aspects_data
 
 
-def add_waiting_members_field(embed, current_members, stored_members, now):
-    waiting = []
-    for uuid, member in current_members.items():
-        if stored_members.get(uuid, {}).get('owed', 0) <= 0:
-            continue
-        joined = member.get('joined')
-        if not isinstance(joined, str):
-            continue
-        try:
-            joined_at = datetime.fromisoformat(joined.replace('Z', '+00:00'))
-        except ValueError:
-            continue
-        if joined_at.utcoffset() is None:
-            continue
-        eligible_at = joined_at + ASPECT_WAIT
-        if now < eligible_at:
-            waiting.append((eligible_at, member['name']))
+def get_aspect_eligibility_time(joined):
+    if not isinstance(joined, str):
+        return None
+    try:
+        joined_at = datetime.fromisoformat(joined.replace('Z', '+00:00'))
+        if joined_at.utcoffset() is not None:
+            return joined_at + ASPECT_WAIT
+    except (ValueError, OverflowError):
+        pass
+    return None
 
+
+def add_waiting_members_field(embed, waiting):
     title = "Joined Less Than 7 Days Ago"
     limit = min(1024, 6000 - len(embed) - len(title))
     value = "No members owed aspects are still waiting."
@@ -236,17 +231,23 @@ def build_aspects_embed(aspects_data, current_members):
     
     # Build member list sorted by owed, then rank, then alphabetically
     member_entries = []
+    waiting = []
     total_owed = 0
     
     for uuid, member in current_members.items():
         stored = aspects_data['members'].get(uuid, {})
         owed = stored.get('owed', 0)
-        total_owed += max(owed, 0)
+        if owed <= 0:
+            continue
+        total_owed += owed
+
+        eligible_at = get_aspect_eligibility_time(member.get('joined'))
+        if eligible_at is not None and now < eligible_at:
+            waiting.append((eligible_at, member['name']))
+            continue
         
         member_entries.append({
-            'uuid': uuid,
             'name': member['name'],
-            'graids': member['graids'],
             'owed': owed,
             'rank': member.get('rank', 'recruit')
         })
@@ -256,11 +257,10 @@ def build_aspects_embed(aspects_data, current_members):
     # Members owed aspects
     owed_lines = []
     for entry in member_entries:
-        if entry['owed'] > 0:
-            rank_label = entry['rank'].capitalize()
-            owed_lines.append(
-                f"**{entry['name']}** [{rank_label}]: {entry['owed']} aspect{'s' if entry['owed'] != 1 else ''}"
-            )
+        rank_label = entry['rank'].capitalize()
+        owed_lines.append(
+            f"**{entry['name']}** [{rank_label}]: {entry['owed']} aspect{'s' if entry['owed'] != 1 else ''}"
+        )
     
     if owed_lines:
         # Split into fields if too long (Discord field limit: 1024 chars)
@@ -278,7 +278,8 @@ def build_aspects_embed(aspects_data, current_members):
             field_name = "Members Owed Aspects" if field_num == 0 else "\u200b"
             embed.add_field(name=field_name, value=field_text.strip(), inline=False)
     else:
-        embed.add_field(name="Members Owed Aspects", value="No members are currently owed aspects.", inline=False)
+        value = "No members are ready to receive aspects." if waiting else "No members are currently owed aspects."
+        embed.add_field(name="Members Owed Aspects", value=value, inline=False)
     
     embed.add_field(
         name="Summary",
@@ -287,7 +288,7 @@ def build_aspects_embed(aspects_data, current_members):
               f"**Members Tracked:** {len(aspects_data['members'])}",
         inline=False
     )
-    add_waiting_members_field(embed, current_members, aspects_data['members'], now)
+    add_waiting_members_field(embed, waiting)
     
     return embed
 

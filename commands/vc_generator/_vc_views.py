@@ -1,8 +1,11 @@
+import logging
+
 import discord
 from discord.ui import View, Modal, TextInput
 from typing import Optional, Dict, Any, List
 
 from utils import errors
+from utils.usage import record_feature
 
 from _vc_core import (
     TempVCSystem,
@@ -13,6 +16,8 @@ from _vc_core import (
     MAX_PERMIT_TARGETS_PER_ACTION,
     REGION_OPTIONS,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class UserBoundView(View):
@@ -29,6 +34,10 @@ class UserBoundView(View):
             )
             return False
         return True
+
+    async def on_error(self, interaction: discord.Interaction, error: Exception, item: discord.ui.Item):
+        logger.error("Temporary VC component failed", exc_info=error)
+        await errors.UNEXPECTED_ERROR.send(interaction)
 
 
 class PermitSelectorView(UserBoundView):
@@ -113,6 +122,7 @@ class PermitSelectorView(UserBoundView):
         return list(dict.fromkeys(selected_user_ids)), list(dict.fromkeys(selected_role_ids)), ignored
 
     async def _permit_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
         channel = interaction.guild.get_channel(self.channel_id)
         entry = await self.system.get_entry(self.channel_id)
         if not isinstance(channel, discord.VoiceChannel) or not entry:
@@ -123,7 +133,6 @@ class PermitSelectorView(UserBoundView):
             return
 
         self.pending_user_ids, self.pending_role_ids, self.ignored_targets = self._collect_selected_ids(interaction.guild)
-        await interaction.response.defer()
 
     def _format_users(self, guild: discord.Guild, ids: set[int]) -> str:
         mentions = []
@@ -159,6 +168,7 @@ class PermitSelectorView(UserBoundView):
 
     @discord.ui.button(label="Save", style=discord.ButtonStyle.success, row=1)
     async def save_changes(self, interaction: discord.Interaction, _: discord.ui.Button):
+        await interaction.response.defer()
         channel = interaction.guild.get_channel(self.channel_id)
         entry = await self.system.get_entry(self.channel_id)
         if not isinstance(channel, discord.VoiceChannel) or not entry:
@@ -236,7 +246,7 @@ class PermitSelectorView(UserBoundView):
             description=header if not lines else f"{header}\n" + "\n".join(lines),
             color=0x57F287 if changed else 0x5865F2,
         )
-        await interaction.response.edit_message(content=None, embed=embed, view=None)
+        await interaction.edit_original_response(content=None, embed=embed, view=None)
         await self._send_updated_panel(
             interaction,
             channel,
@@ -328,6 +338,7 @@ class BanSelectorView(UserBoundView):
         return list(dict.fromkeys(selected_user_ids)), list(dict.fromkeys(selected_role_ids)), ignored
 
     async def _ban_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
         channel = interaction.guild.get_channel(self.channel_id)
         entry = await self.system.get_entry(self.channel_id)
         if not isinstance(channel, discord.VoiceChannel) or not entry:
@@ -338,7 +349,6 @@ class BanSelectorView(UserBoundView):
             return
 
         self.pending_user_ids, self.pending_role_ids, self.ignored_targets = self._collect_selected_ids(interaction.guild)
-        await interaction.response.defer()
 
     def _format_users(self, guild: discord.Guild, ids: set[int]) -> str:
         mentions = []
@@ -373,6 +383,7 @@ class BanSelectorView(UserBoundView):
 
     @discord.ui.button(label="Save", style=discord.ButtonStyle.success, row=1)
     async def save_changes(self, interaction: discord.Interaction, _: discord.ui.Button):
+        await interaction.response.defer()
         channel = interaction.guild.get_channel(self.channel_id)
         entry = await self.system.get_entry(self.channel_id)
         if not isinstance(channel, discord.VoiceChannel) or not entry:
@@ -462,7 +473,7 @@ class BanSelectorView(UserBoundView):
             description=header if not lines else f"{header}\n" + "\n".join(lines),
             color=0xED4245 if changed else 0x5865F2,
         )
-        await interaction.response.edit_message(content=None, embed=embed, view=None)
+        await interaction.edit_original_response(content=None, embed=embed, view=None)
         await self._send_updated_panel(
             interaction,
             channel,
@@ -498,6 +509,7 @@ class RenameModal(Modal, title="Rename Temporary VC"):
         self.new_name.default = (current_name or "")[:100]
 
     async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if interaction.user.id != self.requester_id:
             await errors.send_custom_error(
                 interaction,
@@ -545,6 +557,7 @@ class SetLimitModal(Modal, title="Set User Limit"):
         self.user_limit.default = str(clamp(limit_value, 0, 99))
 
     async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if interaction.user.id != self.requester_id:
             await errors.send_custom_error(interaction, "Not Your Panel", "This modal is not for you.")
             return
@@ -593,6 +606,7 @@ class SetBitrateModal(Modal, title="Set Channel Bitrate"):
         self.bitrate_input.default = str(bitrate_value)
 
     async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if interaction.user.id != self.requester_id:
             await errors.send_custom_error(interaction, "Not Your Panel", "This modal is not for you.")
             return
@@ -658,6 +672,7 @@ class KickMemberView(UserBoundView):
         self.add_item(select)
 
     async def _kick_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if self.member_select.values[0] == "0":
             await errors.NO_DATA_AVAILABLE.send(interaction, reason="No members available to kick.")
             return
@@ -824,6 +839,7 @@ class RegionSelectView(UserBoundView):
         self.select = select
 
     async def _region_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
         chosen = self.select.values[0]
         channel = interaction.guild.get_channel(self.channel_id)
         entry = await self.system.get_entry(self.channel_id)
@@ -866,6 +882,7 @@ class TemplateSelectView(UserBoundView):
         self.select = select
 
     async def _template_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
         template_name = self.select.values[0]
         channel = interaction.guild.get_channel(self.channel_id)
         entry = await self.system.get_entry(self.channel_id)
@@ -1413,6 +1430,7 @@ class PresetTemplateSelectView(UserBoundView):
         self.select = select
 
     async def _template_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
         if interaction.guild is None:
             await errors.send_custom_error(interaction, "Server Only", "This command can only be used in a server.")
             return
@@ -1422,7 +1440,7 @@ class PresetTemplateSelectView(UserBoundView):
         self.builder_view.system.apply_template_to_entry(draft_entry, template_name, config)
         self.builder_view.draft_settings = self.builder_view.system.build_user_preset_from_entry(draft_entry)
         self.builder_view._normalize_draft_settings()
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             content=f"✅ Applied template **{template_name}** to draft preset.",
             embed=None,
             view=None,
@@ -1450,6 +1468,7 @@ class PresetDraftSaveModal(Modal, title="Save Draft Preset"):
             self.preset_name.default = builder_view.initial_preset_name.strip()[:40]
 
     async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if interaction.user.id != self.builder_view.requester_id:
             await errors.send_custom_error(interaction, "Not Your Panel", "This preset panel belongs to another user.")
             return
@@ -1564,8 +1583,10 @@ class PresetBuilderView(UserBoundView):
         self._add_action_button("Bitrate", discord.ButtonStyle.primary, 2, self.set_bitrate)
         self._add_action_button("Region", discord.ButtonStyle.primary, 2, self.change_region)
         
+        self._build_footer()
+
+    def _build_footer(self):
         self._add_action_button("Channel Name", discord.ButtonStyle.primary, 3, self.set_custom_name)
-        
         self._add_action_button("Save Preset", discord.ButtonStyle.success, 4, self.save_preset)
         self._add_action_button("Save + Default", discord.ButtonStyle.success, 4, self.save_preset_and_default)
         self._add_action_button("Refresh", discord.ButtonStyle.secondary, 4, self.refresh_panel)
@@ -1902,6 +1923,115 @@ class PresetBuilderView(UserBoundView):
         self.stop()
 
 
+class CreationPromptView(UserBoundView):
+    def __init__(self, system: TempVCSystem, requester_id: int):
+        super().__init__(requester_id, timeout=300)
+        self.system = system
+
+    @discord.ui.button(label="Set up my VC", style=discord.ButtonStyle.primary)
+    async def open_setup(self, interaction: discord.Interaction, _: discord.ui.Button):
+        await open_creation_setup(self.system, interaction)
+
+
+async def open_creation_setup(system: TempVCSystem, interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    member = interaction.user
+    if not isinstance(member, discord.Member) or not member.voice:
+        await send_ephemeral(interaction, "Join the VC generator before setting up your room.")
+        return
+    config = await system.get_guild_config(member.guild.id)
+    generator = member.voice.channel
+    if not isinstance(generator, discord.VoiceChannel) or generator.id != config.get("generator_channel_id"):
+        await send_ephemeral(interaction, "Join the VC generator before setting up your room.")
+        return
+    defaults = system.build_user_preset_from_entry(system.build_creation_defaults(member, config))
+    bucket = await system.get_user_preset_bucket(member.guild.id, member.id)
+    view = CreationSetupView(system, member, generator, defaults, bucket, interaction)
+    await interaction.edit_original_response(embed=view.build_panel_embed(member.guild), view=view)
+
+
+class CreationSetupView(PresetBuilderView):
+    def __init__(
+        self,
+        system: TempVCSystem,
+        member: discord.Member,
+        generator: discord.VoiceChannel,
+        defaults: Dict[str, Any],
+        bucket: Dict[str, Any],
+        interaction: discord.Interaction,
+    ):
+        self.generator = generator
+        self.defaults = defaults
+        self.presets = bucket["presets"]
+        self.setup_interaction = interaction
+        default_name = bucket["default_preset"]
+        super().__init__(system, member.guild.id, member.id, self.presets.get(default_name, defaults), default_name)
+
+    def _build_footer(self):
+        self._add_action_button("Channel Name", discord.ButtonStyle.primary, 4, self.set_custom_name)
+        self._add_action_button("Save Preset", discord.ButtonStyle.success, 4, self.save_preset)
+        self._add_action_button("Save + Default", discord.ButtonStyle.success, 4, self.save_preset_and_default)
+        self._add_action_button("Create & Join", discord.ButtonStyle.success, 4, self.create_room)
+        self._add_action_button("Close", discord.ButtonStyle.danger, 4, self.close_panel)
+        if self.presets:
+            options = [discord.SelectOption(label="Server defaults", value="0")]
+            options.extend(
+                discord.SelectOption(label=name, value=str(index))
+                for index, name in enumerate(self.presets, start=1)
+            )
+            picker = discord.ui.Select(placeholder="Choose a saved preset", options=options, row=3)
+            picker.callback = self.select_preset
+            self.add_item(picker)
+
+    async def select_preset(self, interaction: discord.Interaction):
+        index = int(interaction.data["values"][0])
+        name = list(self.presets)[index - 1] if index else None
+        self.initial_preset_name = name
+        self.draft_settings = dict(self.presets.get(name, self.defaults))
+        self._normalize_draft_settings()
+        await self._refresh_with_status(interaction, f"Loaded {name or 'server defaults'} into this draft.")
+
+    def build_panel_embed(self, guild: discord.Guild, status: str = "") -> discord.Embed:
+        embed = super().build_panel_embed(guild, status)
+        embed.title = "Set up your temporary VC"
+        embed.description = "Choose a preset or edit this draft, then select **Create & Join**."
+        return embed
+
+    async def send_updated_panel(self, interaction: discord.Interaction, status: str = ""):
+        if not interaction.response.is_done():
+            await interaction.response.defer()
+        if self.is_finished():
+            return
+        await self.setup_interaction.edit_original_response(
+            embed=self.build_panel_embed(interaction.guild, status), view=self,
+        )
+
+    async def create_room(self, interaction: discord.Interaction):
+        draft = dict(self.draft_settings)
+        await interaction.response.defer()
+        try:
+            result = await self.system.create_temp_channel_for_member(interaction.user, self.generator, draft)
+        except (discord.HTTPException, PermissionError) as exc:
+            print(f"[VC_GENERATOR] Room creation failed for {interaction.user.id}: {exc}")
+            await send_ephemeral(interaction, "Discord could not create or join the room. Check the bot's channel permissions and try again.")
+            return
+        if result is None:
+            await send_ephemeral(interaction, "Rejoin the current VC generator and use `/vc_create` to try again.")
+            return
+        channel, created = result
+        if created:
+            record_feature("Temp voice channels", user_id=interaction.user.id, guild_id=interaction.guild.id)
+        entry = await self.system.get_entry(channel.id)
+        if not entry or not self.system.can_manage(interaction.user, entry):
+            await interaction.edit_original_response(content=f"Joined {channel.mention}.", embed=None, view=None)
+        else:
+            panel = VCPanelView(self.system, channel.id, interaction.user.id)
+            status = "Your room is ready." if created else "Rejoined your existing room. Its live controls are below."
+            embed = self.system.build_panel_embed(channel, entry, interaction.user, status=status)
+            await interaction.edit_original_response(embed=embed, view=panel)
+        self.stop()
+
+
 class PresetSaveModal(Modal, title="Save Temp VC Preset"):
     preset_name = TextInput(
         label="Preset name",
@@ -1918,6 +2048,7 @@ class PresetSaveModal(Modal, title="Save Temp VC Preset"):
         self.set_as_default = set_as_default
 
     async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True, thinking=True)
         if interaction.user.id != self.requester_id:
             await errors.send_custom_error(interaction, "Not Your Panel", "This modal is not for you.")
             return
@@ -2032,6 +2163,7 @@ class PresetLoadSelectView(UserBoundView):
         await send_ephemeral(interaction, embed=embed, view=panel)
 
     async def _load_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
         selected_name = self.selector.values[0]
         channel = interaction.guild.get_channel(self.channel_id)
         entry = await self.system.get_entry(self.channel_id)
@@ -2068,7 +2200,7 @@ class PresetLoadSelectView(UserBoundView):
             description=header,
             color=0x57F287 if changed else 0x5865F2,
         )
-        await interaction.response.edit_message(content=None, embed=embed, view=None)
+        await interaction.edit_original_response(content=None, embed=embed, view=None)
         await self._send_updated_panel(
             interaction,
             channel,
@@ -2112,6 +2244,7 @@ class ChannelPickerView(UserBoundView):
         self.select = select
 
     async def _pick_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
         channel_id = int(self.select.values[0])
         channel = interaction.guild.get_channel(channel_id)
         entry = await self.system.get_entry(channel_id)
@@ -2129,7 +2262,7 @@ class ChannelPickerView(UserBoundView):
             and int(entry.get("owner_id") or entry.get("pending_owner_id") or 0) != interaction.user.id,
         )
         embed = self.system.build_panel_embed(channel, entry, interaction.user)
-        await interaction.response.edit_message(embed=embed, view=panel)
+        await interaction.edit_original_response(embed=embed, view=panel)
 
 class KnockChannelPickerView(UserBoundView):
     def __init__(self, system: TempVCSystem, requester_id: int, channels: List[discord.VoiceChannel]):
@@ -2155,6 +2288,7 @@ class KnockChannelPickerView(UserBoundView):
         self.select = select
 
     async def _pick_callback(self, interaction: discord.Interaction):
+        await interaction.response.defer()
         channel_id = int(self.select.values[0])
         channel = interaction.guild.get_channel(channel_id)
         entry = await self.system.get_entry(channel_id)
@@ -2171,23 +2305,30 @@ class KnockChannelPickerView(UserBoundView):
             await errors.send_custom_error(interaction, "VC Is Open", "This VC is open right now; you can join directly.")
             return
         result = await self.system.send_knock_notification(interaction.user, channel, entry)
-        await interaction.response.edit_message(content=f"🚪 {result}", embed=None, view=None)
+        await interaction.edit_original_response(content=f"🚪 {result}", embed=None, view=None)
 
 
 class VCPanelView(UserBoundView):
+    SECTIONS = ("Access", "Members", "Room settings", "Info and links", "Presets and cleanup")
+
     def __init__(self, system: TempVCSystem, channel_id: int, requester_id: int, show_claim_button: bool = False):
         super().__init__(requester_id=requester_id, timeout=900)
         self.system = system
         self.channel_id = channel_id
         self.show_claim_button = show_claim_button
+        self.section = 0
         self._claim_button: Optional[discord.ui.Button] = None
         self._build_buttons()
         self._set_claim_button_visibility(show_claim_button)
 
-    def _add_action_button(self, label: str, style: discord.ButtonStyle, row: int, callback, emoji: Optional[str] = None):
-        button = discord.ui.Button(label=label, style=style, row=row, emoji=emoji)
+    def _add_action_button(self, label: str, style: discord.ButtonStyle, section: int, callback, *, opens_modal=False):
+        if section != self.section:
+            return None
+        button = discord.ui.Button(label=label, style=style, row=1)
 
         async def wrapper(interaction: discord.Interaction):
+            if not opens_modal:
+                await interaction.response.defer()
             await callback(interaction)
 
         button.callback = wrapper
@@ -2195,6 +2336,17 @@ class VCPanelView(UserBoundView):
         return button
 
     def _build_buttons(self):
+        picker = discord.ui.Select(
+            placeholder="Choose a group of controls",
+            row=0,
+            options=[
+                discord.SelectOption(label=label, value=str(index), default=index == self.section)
+                for index, label in enumerate(self.SECTIONS)
+            ],
+        )
+        picker.callback = self._switch_section
+        self.add_item(picker)
+
         self._add_action_button("Lock", discord.ButtonStyle.secondary, 0, self.lock_channel)
         self._add_action_button("Unlock", discord.ButtonStyle.secondary, 0, self.unlock_channel)
         self._add_action_button("Hide", discord.ButtonStyle.secondary, 0, self.hide_channel)
@@ -2207,23 +2359,29 @@ class VCPanelView(UserBoundView):
         self._claim_button = self._add_action_button("Claim", discord.ButtonStyle.success, 1, self.claim_channel)
         self._add_action_button("Transfer", discord.ButtonStyle.primary, 1, self.transfer_owner)
 
-        self._add_action_button("Limit", discord.ButtonStyle.primary, 2, self.set_limit)
-        self._add_action_button("+Limit", discord.ButtonStyle.success, 2, self.increase_limit)
-        self._add_action_button("-Limit", discord.ButtonStyle.danger, 2, self.decrease_limit)
-        self._add_action_button("Rename", discord.ButtonStyle.primary, 2, self.rename_channel)
-        self._add_action_button("Bitrate", discord.ButtonStyle.primary, 2, self.set_bitrate)
+        self._add_action_button("Limit", discord.ButtonStyle.primary, 2, self.set_limit, opens_modal=True)
+        self._add_action_button("Rename", discord.ButtonStyle.primary, 2, self.rename_channel, opens_modal=True)
+        self._add_action_button("Bitrate", discord.ButtonStyle.primary, 2, self.set_bitrate, opens_modal=True)
+        self._add_action_button("Region", discord.ButtonStyle.primary, 2, self.change_region)
+        self._add_action_button("Template", discord.ButtonStyle.primary, 2, self.apply_template)
 
-        self._add_action_button("Region", discord.ButtonStyle.primary, 3, self.change_region)
-        self._add_action_button("Template", discord.ButtonStyle.primary, 3, self.apply_template)
         self._add_action_button("VC Invite", discord.ButtonStyle.success, 3, self.create_invite)
         self._add_action_button("VC Info", discord.ButtonStyle.secondary, 3, self.show_info)
         self._add_action_button("Logs", discord.ButtonStyle.secondary, 3, self.show_logs)
         
-        self._add_action_button("Save Preset", discord.ButtonStyle.success, 4, self.save_preset)
-        self._add_action_button("Save + Default", discord.ButtonStyle.success, 4, self.save_preset_and_default)
+        self._add_action_button("Save Preset", discord.ButtonStyle.success, 4, self.save_preset, opens_modal=True)
+        self._add_action_button("Save + Default", discord.ButtonStyle.success, 4, self.save_preset_and_default, opens_modal=True)
         self._add_action_button("Load Preset", discord.ButtonStyle.secondary, 4, self.load_preset)
         self._add_action_button("Refresh", discord.ButtonStyle.secondary, 4, self.refresh_panel)
         self._add_action_button("Delete VC", discord.ButtonStyle.danger, 4, self.delete_channel)
+
+    async def _switch_section(self, interaction: discord.Interaction):
+        section = int(interaction.data["values"][0])
+        await interaction.response.defer()
+        self.section = section
+        self.clear_items()
+        self._build_buttons()
+        await self._refresh_with_status(interaction)
 
     def _set_claim_button_visibility(self, visible: bool):
         if self._claim_button is None:
@@ -2491,7 +2649,7 @@ class VCPanelView(UserBoundView):
             return
         view = TransferOwnerView(self.system, channel.id, self.requester_id)
         await view.setup_options(interaction.guild)
-        await interaction.response.edit_message(
+        await interaction.edit_original_response(
             embed=discord.Embed(
                 title="Transfer Ownership",
                 description=f"Select who should own {channel.mention}.",
@@ -2590,26 +2748,6 @@ class VCPanelView(UserBoundView):
                 current_limit=channel.user_limit,
             )
         )
-
-    async def increase_limit(self, interaction: discord.Interaction):
-        channel, entry = await self._get_context(interaction)
-        if not channel:
-            return
-        if not await self._require_manage(interaction, entry):
-            return
-        entry["user_limit"] = clamp(int(entry.get("user_limit", 0)) + 1, 0, 99)
-        await self._update_state(interaction, entry, channel, "increase_limit", f"New limit {entry['user_limit']}")
-        await self._refresh_with_status(interaction, f"👥 User limit increased to {entry['user_limit']}.")
-
-    async def decrease_limit(self, interaction: discord.Interaction):
-        channel, entry = await self._get_context(interaction)
-        if not channel:
-            return
-        if not await self._require_manage(interaction, entry):
-            return
-        entry["user_limit"] = clamp(int(entry.get("user_limit", 0)) - 1, 0, 99)
-        await self._update_state(interaction, entry, channel, "decrease_limit", f"New limit {entry['user_limit']}")
-        await self._refresh_with_status(interaction, f"👥 User limit decreased to {entry['user_limit']}.")
 
     async def rename_channel(self, interaction: discord.Interaction):
         channel, entry = await self._get_context(interaction)
@@ -2711,6 +2849,7 @@ class VCPanelView(UserBoundView):
 
     async def refresh_panel(self, interaction: discord.Interaction):
         await self._refresh_with_status(interaction, "Refreshed.")
+
     async def delete_channel(self, interaction: discord.Interaction):
         channel, entry = await self._get_context(interaction)
         if not channel:

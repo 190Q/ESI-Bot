@@ -1477,19 +1477,62 @@ class TempVCSystem:
         if bot_member is None:
             return overwrite
         bot_permissions = channel.permissions_for(bot_member)
-        if bot_permissions.administrator:
+        return self._sanitize_overwrite_for_permissions(bot_permissions, overwrite)
+
+    def _sanitize_overwrite_for_permissions(
+        self,
+        permissions: discord.Permissions,
+        overwrite: discord.PermissionOverwrite,
+        *,
+        for_creation: bool = False,
+    ) -> Optional[discord.PermissionOverwrite]:
+        if permissions.administrator:
             return overwrite
 
         sanitized = discord.PermissionOverwrite()
         for permission_name, value in overwrite:
             if value is None:
                 continue
-            if bool(getattr(bot_permissions, permission_name, False)):
+            if for_creation and permission_name == "manage_roles":
+                continue
+            if bool(getattr(permissions, permission_name, False)):
                 setattr(sanitized, permission_name, value)
 
         if not any(value is not None for _, value in sanitized):
             return None
         return sanitized
+
+    def _sanitize_creation_overwrites(
+        self,
+        guild: discord.Guild,
+        overwrites: Dict[Any, discord.PermissionOverwrite],
+    ) -> tuple[Dict[Any, discord.PermissionOverwrite], List[str]]:
+        bot_member = self._get_bot_member(guild)
+        if bot_member is None:
+            raise PermissionError("Bot member could not be resolved in this server.")
+
+        sanitized_overwrites = {}
+        removed = set()
+        required = set()
+        for target, overwrite in overwrites.items():
+            sanitized = self._sanitize_overwrite_for_permissions(
+                bot_member.guild_permissions, overwrite, for_creation=True,
+            )
+            for name, value in overwrite:
+                if value is None or (sanitized is not None and getattr(sanitized, name) == value):
+                    continue
+                removed.add(name)
+                if value is False or name in {"read_messages", "connect"}:
+                    required.add("view_channel" if name == "read_messages" else name)
+            if sanitized is not None:
+                sanitized_overwrites[target] = sanitized
+
+        if required:
+            raise PermissionError(
+                "The bot cannot apply the room's access restrictions. "
+                f"Check its server permissions: {self._format_permission_names(sorted(required))}."
+            )
+        return sanitized_overwrites, sorted(removed)
 
     async def _sync_overwrites_best_effort(
         self,
@@ -1940,7 +1983,24 @@ class TempVCSystem:
                 "reason": create_reason,
             }
 
-            temp_channel = await member.guild.create_voice_channel(**create_kwargs, overwrites=initial_overwrites)
+            try:
+                temp_channel = await member.guild.create_voice_channel(**create_kwargs, overwrites=initial_overwrites)
+            except discord.Forbidden:
+                retry_overwrites, removed_permissions = self._sanitize_creation_overwrites(
+                    member.guild, initial_overwrites,
+                )
+                if not removed_permissions:
+                    raise
+                if not in_generator():
+                    return None
+                self.add_log(
+                    base_entry,
+                    None,
+                    "initial_overwrites_adjusted",
+                    "Some permission grants could not be applied: "
+                    + self._format_permission_names(removed_permissions),
+                )
+                temp_channel = await member.guild.create_voice_channel(**create_kwargs, overwrites=retry_overwrites)
             moved = False
             try:
                 await self.upsert_entry(temp_channel.id, base_entry)

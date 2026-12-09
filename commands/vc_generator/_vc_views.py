@@ -2011,9 +2011,25 @@ class CreationSetupView(PresetBuilderView):
         await interaction.response.defer()
         try:
             result = await self.system.create_temp_channel_for_member(interaction.user, self.generator, draft)
-        except (discord.HTTPException, PermissionError) as exc:
+        except PermissionError as exc:
             print(f"[VC_GENERATOR] Room creation failed for {interaction.user.id}: {exc}")
-            await send_ephemeral(interaction, "Discord could not create or join the room. Check the bot's channel permissions and try again.")
+            await send_ephemeral(interaction, str(exc))
+            return
+        except discord.Forbidden as exc:
+            print(f"[VC_GENERATOR] Room creation failed for {interaction.user.id}: {exc}")
+            await send_ephemeral(
+                interaction,
+                "Discord denied creating or joining the room. Check the bot's Manage Channels, "
+                "Manage Permissions and Move Members permissions, then try again.",
+            )
+            return
+        except discord.HTTPException as exc:
+            print(f"[VC_GENERATOR] Room creation failed for {interaction.user.id}: {exc}")
+            await send_ephemeral(
+                interaction,
+                f"Discord could not create or join the room (HTTP {exc.status}, code {exc.code}). "
+                "Please try again or check the bot logs.",
+            )
             return
         if result is None:
             await send_ephemeral(interaction, "Rejoin the current VC generator and use `/vc_create` to try again.")
@@ -2027,6 +2043,8 @@ class CreationSetupView(PresetBuilderView):
         else:
             panel = VCPanelView(self.system, channel.id, interaction.user.id)
             status = "Your room is ready." if created else "Rejoined your existing room. Its live controls are below."
+            if created and any(log.get("action") == "initial_overwrites_adjusted" for log in entry.get("logs", [])):
+                status += " Some permission grants could not be applied; check the room logs."
             embed = self.system.build_panel_embed(channel, entry, interaction.user, status=status)
             await interaction.edit_original_response(embed=embed, view=panel)
         self.stop()

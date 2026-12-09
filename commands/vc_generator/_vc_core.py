@@ -1834,51 +1834,13 @@ class TempVCSystem:
         except Exception:
             formatted = f"{owner.display_name}'s VC"
         return clean_channel_name(formatted)
-    async def _send_creation_setup_embed(
-        self,
-        channel: discord.VoiceChannel,
-        owner: discord.Member,
-        default_preset_name: Optional[str] = None,
-    ):
-        embed = discord.Embed(
-            title="Temporary VC Setup",
-            description=(
-                f"{owner.mention}, your temporary VC is ready.\n"
-                "Use the controls below to quickly configure it."
-            ),
-            color=0x5865F2,
-            timestamp=datetime.now(timezone.utc),
-        )
-        embed.add_field(
-            name="Quick Start",
-            value=(
-                "• Run `/vc_manage` to open the panel\n"
-                "• Use Lock/Hide/Limit/Rename/Ban/Permit buttons\n"
-                "• Use **Save Preset** / **Load Preset** for reusable setups"
-            ),
-            inline=False,
-        )
-        embed.add_field(
-            name="Preset Management",
-            value=(
-                "Use `/vc_presets` to list, delete, or set your default preset.\n"
-                "Default presets are auto-applied on future temp VC creations."
-            ),
-            inline=False,
-        )
-        if isinstance(default_preset_name, str) and default_preset_name.strip():
-            embed.add_field(
-                name="Default Preset Applied",
-                value=f"✅ **{default_preset_name}** was auto-applied to this VC.",
-                inline=False,
-            )
-        try:
-            await channel.send(
-                embed=embed,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-        except Exception:
-            pass
+    def build_creation_defaults(self, member: discord.Member, config: Dict[str, Any]) -> Dict[str, Any]:
+        entry = self._default_channel_entry(member.guild.id)
+        entry["owner_id"] = member.id
+        entry["bitrate"] = clamp(int(config.get("default_bitrate", 64000)), 8000, int(member.guild.bitrate_limit))
+        entry["user_limit"] = clamp(int(config.get("default_user_limit", 0)), 0, 99)
+        self.apply_template_to_entry(entry, config.get("default_template", "default"), config)
+        return entry
 
     async def _emit_log_channel_message(self, guild: discord.Guild, content: Optional[str] = None, embed: Optional[discord.Embed] = None):
         config = await self.get_guild_config(guild.id)
@@ -1900,6 +1862,11 @@ class TempVCSystem:
             if int(entry.get("owner_id") or 0) != owner_id:
                 continue
             channel = guild.get_channel(channel_id)
+            if channel is None:
+                try:
+                    channel = await guild.fetch_channel(channel_id)
+                except discord.NotFound:
+                    pass
             if isinstance(channel, discord.VoiceChannel):
                 return channel
             stale_channel_ids.append(channel_id)
@@ -1907,42 +1874,38 @@ class TempVCSystem:
             await self.remove_entry(channel_id)
         return None
 
-    async def create_temp_channel_for_member(self, member: discord.Member, generator_channel: discord.VoiceChannel):
+    async def create_temp_channel_for_member(
+        self,
+        member: discord.Member,
+        generator_channel: discord.VoiceChannel,
+        draft_settings: Dict[str, Any],
+    ) -> Optional[tuple[discord.VoiceChannel, bool]]:
+        def in_generator():
+            return member.voice and member.voice.channel == generator_channel
+
         creation_lock = self._get_member_creation_lock(member.guild.id, member.id)
         async with creation_lock:
-            existing_channel = await self._find_owned_temp_channel(member.guild, member.id)
-            if isinstance(existing_channel, discord.VoiceChannel):
-                if not member.voice or not member.voice.channel or member.voice.channel.id != existing_channel.id:
-                    try:
-                        await member.move_to(existing_channel, reason="Moved to existing temporary VC")
-                    except Exception:
-                        pass
-                return
-
             config = await self.get_guild_config(member.guild.id)
+            if config.get("generator_channel_id") != generator_channel.id or not in_generator():
+                return None
+            existing_channel = await self._find_owned_temp_channel(member.guild, member.id)
+            if not in_generator():
+                return None
+            if isinstance(existing_channel, discord.VoiceChannel):
+                await member.move_to(existing_channel, reason="Moved to existing temporary VC")
+                return existing_channel, False
+
             category = member.guild.get_channel(config.get("temp_category_id")) if config.get("temp_category_id") else None
             if not isinstance(category, discord.CategoryChannel):
                 category = generator_channel.category
 
             self._ensure_bot_temp_vc_permissions(member.guild, generator_channel, category)
 
-            template_name = config.get("default_template", "default")
-            template = self._resolve_template(config, template_name)
-            channel_name = self._compute_channel_name(member, template)
-
-            base_entry = self._default_channel_entry(member.guild.id)
-            base_entry["owner_id"] = member.id
-            base_entry["template"] = template_name
-            base_entry["bitrate"] = clamp(int(config.get("default_bitrate", 64000)), 8000, int(member.guild.bitrate_limit))
-            base_entry["user_limit"] = clamp(int(config.get("default_user_limit", 0)), 0, 99)
-            self.apply_template_to_entry(base_entry, template_name, config)
-            default_preset_name, default_preset_settings = await self.get_user_default_preset(member.guild.id, member.id)
-            if default_preset_settings:
-                self.apply_user_preset_to_entry(base_entry, default_preset_settings)
-                # Override name if preset has a custom_name
-                if base_entry.get("custom_name"):
-                    channel_name = base_entry["custom_name"]
-            self.add_log(base_entry, member.id, "preset_default_applied", f"Applied default preset {default_preset_name}")
+            base_entry = self.build_creation_defaults(member, config)
+            self.apply_user_preset_to_entry(base_entry, draft_settings)
+            template = self._resolve_template(config, base_entry["template"])
+            channel_name = base_entry["custom_name"] or self._compute_channel_name(member, template)
+            base_entry["bitrate"] = clamp(base_entry["bitrate"], 8000, int(member.guild.bitrate_limit))
             self.ensure_owner_permissions(base_entry)
             base_entry["member_join_times"] = {str(member.id): now_iso()}
             self.add_log(base_entry, member.id, "channel_created", f"Created from generator {generator_channel.name}")
@@ -1977,47 +1940,21 @@ class TempVCSystem:
                 "reason": create_reason,
             }
 
+            temp_channel = await member.guild.create_voice_channel(**create_kwargs, overwrites=initial_overwrites)
+            moved = False
             try:
-                temp_channel = await member.guild.create_voice_channel(
-                    **create_kwargs,
-                    overwrites=initial_overwrites,
-                )
-            except discord.Forbidden:
-                self.add_log(
-                    base_entry,
-                    None,
-                    "initial_overwrites_skipped",
-                    "Could not apply full initial overwrites; retrying creation without explicit overwrites.",
-                )
-                try:
-                    temp_channel = await member.guild.create_voice_channel(**create_kwargs)
-                except discord.Forbidden as fallback_exc:
-                    target_scope = f"category '{category.name}'" if isinstance(category, discord.CategoryChannel) else "guild root"
-                    raise PermissionError(
-                        f"Discord denied channel creation in {target_scope}. Check Manage Channels for the bot role and role hierarchy."
-                    ) from fallback_exc
-
-            try:
-                await self.sync_channel(temp_channel, base_entry, reason="Apply initial temporary VC permissions")
-            except discord.Forbidden:
-                self.add_log(
-                    base_entry,
-                    None,
-                    "initial_sync_permissions_skipped",
-                    "Could not sync full temporary VC overwrites after creation; keeping channel with default/base permissions.",
-                )
-            await self.upsert_entry(temp_channel.id, base_entry)
-
-            try:
-                await member.move_to(temp_channel, reason="Moved to generated temporary VC")
-            except Exception:
-                self.add_log(base_entry, None, "move_failed", "Could not move owner automatically")
                 await self.upsert_entry(temp_channel.id, base_entry)
-            await self._send_creation_setup_embed(
-                temp_channel,
-                member,
-                default_preset_name=default_preset_name,
-            )
+                if not in_generator():
+                    return None
+                await member.move_to(temp_channel, reason="Moved to generated temporary VC")
+                moved = True
+            finally:
+                if not moved:
+                    try:
+                        await temp_channel.delete(reason="Temporary VC setup did not complete")
+                    except discord.NotFound:
+                        pass
+                    await self.remove_entry(temp_channel.id)
 
             await self._emit_log_channel_message(
                 member.guild,
@@ -2028,6 +1965,7 @@ class TempVCSystem:
                     timestamp=datetime.now(timezone.utc),
                 ),
             )
+            return temp_channel, True
 
     async def mark_member_join(self, member: discord.Member, channel: discord.VoiceChannel):
         entry = await self.get_entry(channel.id)

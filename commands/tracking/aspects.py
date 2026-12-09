@@ -314,7 +314,7 @@ class GiveAspectsSelect(Select):
                 description=desc
             ))
         
-        placeholder = f"Select member(s) to give 1 aspect each ({chunk_index + 1})"
+        placeholder = f"Select members to clear owed aspects ({chunk_index + 1})"
         
         super().__init__(
             placeholder=placeholder,
@@ -327,12 +327,14 @@ class GiveAspectsSelect(Select):
         self.current_members = current_members
     
     async def callback(self, interaction: discord.Interaction):
+        selected_ids = self.values[:]
+        await interaction.response.defer()
         # Reload data to avoid race conditions
         self.aspects_data = load_aspects_data()
         
         cleared_names = []
         total_cleared = 0
-        for uuid in self.values:
+        for uuid in selected_ids:
             if uuid in self.aspects_data['members']:
                 owed = self.aspects_data['members'][uuid].get('owed', 0)
                 if owed > 0:
@@ -349,7 +351,7 @@ class GiveAspectsSelect(Select):
         updated_embed = build_aspects_embed(self.aspects_data, self.current_members)
         updated_view = AspectsView(self.aspects_data, self.current_members)
         
-        await interaction.response.edit_message(embed=updated_embed, view=updated_view)
+        await interaction.edit_original_response(embed=updated_embed, view=updated_view)
         
         # Send a follow-up confirming what was cleared
         await interaction.followup.send(

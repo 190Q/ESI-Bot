@@ -7,7 +7,6 @@ import discord
 from discord import app_commands
 
 from utils import errors
-from utils.usage import record_feature
 
 CURRENT_DIR = Path(__file__).resolve().parent
 if str(CURRENT_DIR) not in sys.path:
@@ -25,7 +24,6 @@ else:
 TempVCSystem = _vc_core.TempVCSystem
 send_ephemeral = _vc_core.send_ephemeral
 DEFAULT_GENERATOR_CHANNEL_NAME = _vc_core.DEFAULT_GENERATOR_CHANNEL_NAME
-clamp = _vc_core.clamp
 VCPanelView = _vc_views.VCPanelView
 ChannelPickerView = _vc_views.ChannelPickerView
 KnockChannelPickerView = _vc_views.KnockChannelPickerView
@@ -113,14 +111,19 @@ def setup(bot, has_required_role, config):
             and (before.channel is None or before.channel.id != int(generator_id))
         ):
             try:
-                await system.create_temp_channel_for_member(member, after.channel)
-                record_feature(
-                    "Temp voice channels",
-                    user_id=member.id,
-                    guild_id=member.guild.id,
+                await after.channel.send(
+                    member.mention,
+                    embed=discord.Embed(
+                        title="Set up your temporary VC",
+                        description="Choose or edit a preset before creating your room. You can also use `/vc_create`.",
+                        color=0x5865F2,
+                    ),
+                    view=_vc_views.CreationPromptView(system, member.id),
+                    allowed_mentions=discord.AllowedMentions(users=[member], roles=False, everyone=False),
+                    delete_after=300,
                 )
-            except Exception as exc:
-                print(f"[VC_GENERATOR] Failed to create temp VC for {member}: {exc}")
+            except discord.HTTPException as exc:
+                print(f"[VC_GENERATOR] Could not send generator prompt for {member.id}: {exc}")
             return
 
         if after.channel and isinstance(after.channel, discord.VoiceChannel):
@@ -149,9 +152,14 @@ def setup(bot, has_required_role, config):
     _register_listener(bot, "on_voice_state_update", on_voice_state_update)
     _register_listener(bot, "on_message", on_message)
 
+    @bot.tree.command(name="vc_create", description="Choose your settings and create a temporary voice channel")
+    @app_commands.guild_only()
+    async def vc_create(interaction: discord.Interaction):
+        await _vc_views.open_creation_setup(system, interaction)
+
     @bot.tree.command(name="vc_setup", description="Configure the temporary VC generator")
     @app_commands.describe(
-        generator_channel="Users join this channel to auto-create a temporary VC",
+        generator_channel="Users join this channel to set up and create a temporary VC",
         temp_category="Category where temporary VCs are created",
         log_channel="Optional log channel for VC events",
         logging_enabled="Enable or disable VC event logging without clearing the selected log channel",
@@ -342,16 +350,7 @@ def setup(bot, has_required_role, config):
                     draft_settings = matched_settings
 
             if draft_settings is None:
-                base_entry = system._default_channel_entry(interaction.guild.id)
-                base_entry["owner_id"] = interaction.user.id
-                base_entry["bitrate"] = clamp(
-                    int(config.get("default_bitrate", 64000)),
-                    8000,
-                    int(interaction.guild.bitrate_limit),
-                )
-                base_entry["user_limit"] = clamp(int(config.get("default_user_limit", 0)), 0, 99)
-                template_name = str(config.get("default_template", "default") or "default")
-                system.apply_template_to_entry(base_entry, template_name, config)
+                base_entry = system.build_creation_defaults(interaction.user, config)
                 draft_settings = system.build_user_preset_from_entry(base_entry)
 
             view = PresetBuilderView(
@@ -435,8 +434,10 @@ def setup(bot, has_required_role, config):
         await errors.send_custom_error(interaction, "Unknown Action", "Unknown preset action.")
 
     @bot.tree.command(name="vc_manage", description="Open the temporary VC management panel")
+    @app_commands.guild_only()
     @app_commands.describe(channel="Optional target temporary VC you own/manage")
     async def vc_manage(interaction: discord.Interaction, channel: Optional[discord.VoiceChannel] = None):
+        await interaction.response.defer(ephemeral=True)
         requested_channel = channel
         if requested_channel is None and interaction.user.voice and interaction.user.voice.channel:
             if isinstance(interaction.user.voice.channel, discord.VoiceChannel):

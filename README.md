@@ -287,9 +287,12 @@ Commands are discovered by scanning `commands/**/*.py` at startup — every file
 
 ### Temporary voice channels
 
+Join the generator and open its voice-channel chat. Select **Set up my VC** from the bot's mention, or run `/vc_create` while connected to the generator. Adjust your draft or choose a saved preset, then select **Create & Join**. The bot needs permission to send messages and embeds in the generator chat to post the setup prompt.
+
 | Command | Description |
 | --- | --- |
 | `/vc_setup` | Configure the temporary VC generator |
+| `/vc_create` | Choose a preset and configure your room before creating it |
 | `/vc_presets` | Manage your saved temp VC presets |
 | `/vc_manage` | Open the temporary VC management panel |
 | `/vc_knock` | Request access to a locked or hidden temporary VC |

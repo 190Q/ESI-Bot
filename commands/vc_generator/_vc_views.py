@@ -2011,9 +2011,13 @@ class CreationSetupView(PresetBuilderView):
         await interaction.response.defer()
         try:
             result = await self.system.create_temp_channel_for_member(interaction.user, self.generator, draft)
-        except (discord.HTTPException, PermissionError) as exc:
-            print(f"[VC_GENERATOR] Room creation failed for {interaction.user.id}: {exc}")
-            await send_ephemeral(interaction, "Discord could not create or join the room. Check the bot's channel permissions and try again.")
+        except PermissionError as exc:
+            logger.warning("Room setup failed for member %s: %s", interaction.user.id, exc)
+            await send_ephemeral(interaction, embed=discord.Embed(title="Could not set up the room", description=str(exc)))
+            return
+        except discord.HTTPException as exc:
+            logger.warning("Discord request failed during room setup for member %s: %s", interaction.user.id, exc)
+            await send_ephemeral(interaction, f"Discord could not finish setting up the room (code {exc.code}). Try again or share this code with a server admin.")
             return
         if result is None:
             await send_ephemeral(interaction, "Rejoin the current VC generator and use `/vc_create` to try again.")

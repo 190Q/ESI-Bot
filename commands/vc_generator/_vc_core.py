@@ -1258,7 +1258,7 @@ class TempVCSystem:
         guild: discord.Guild,
         generator_channel: discord.VoiceChannel,
         category: Optional[discord.CategoryChannel],
-    ):
+    ) -> discord.Member:
         bot_member = self._get_bot_member(guild)
         if bot_member is None:
             raise PermissionError("Bot member could not be resolved in this guild.")
@@ -1300,6 +1300,36 @@ class TempVCSystem:
             raise PermissionError(
                 "Missing required permissions for temp VC automation -> " + " | ".join(missing_scopes)
             )
+        return bot_member
+
+    def _filter_creation_overwrites(
+        self,
+        bot_permissions: discord.Permissions,
+        overwrites: Dict[Any, discord.PermissionOverwrite],
+    ) -> Dict[Any, discord.PermissionOverwrite]:
+        # Discord validates initial overwrites against guild permissions and
+        # reserves Manage Roles overwrites at creation for administrators.
+        if bot_permissions.administrator:
+            return overwrites
+        allowed = discord.Permissions(bot_permissions.value)
+        allowed.manage_roles = False
+        required = {"view_channel", "connect"}
+        for overwrite in overwrites.values():
+            required.update(name for name, value in overwrite if value is False)
+        missing = self._missing_permission_names(allowed, sorted(required))
+        if missing:
+            raise PermissionError(
+                "The bot needs these server-level permissions to apply the selected access rules: "
+                f"{self._format_permission_names(missing)}."
+            )
+
+        filtered = {}
+        for target, overwrite in overwrites.items():
+            allow, deny = overwrite.pair()
+            allow = discord.Permissions(allow.value & allowed.value)
+            if allow.value or deny.value:
+                filtered[target] = discord.PermissionOverwrite.from_pair(allow, deny)
+        return filtered
 
     def _build_everyone_overwrite(self, entry: Dict[str, Any]) -> discord.PermissionOverwrite:
         access_restricted = bool(entry.get("locked", False) or entry.get("hidden", False))
@@ -1899,7 +1929,7 @@ class TempVCSystem:
             if not isinstance(category, discord.CategoryChannel):
                 category = generator_channel.category
 
-            self._ensure_bot_temp_vc_permissions(member.guild, generator_channel, category)
+            bot_member = self._ensure_bot_temp_vc_permissions(member.guild, generator_channel, category)
 
             base_entry = self.build_creation_defaults(member, config)
             self.apply_user_preset_to_entry(base_entry, draft_settings)
@@ -1930,6 +1960,7 @@ class TempVCSystem:
                     f"Skipped role overwrites (hierarchy): {skipped_text}",
                 )
             initial_overwrites = self._build_channel_overwrites(member.guild, base_entry, category=category)
+            initial_overwrites = self._filter_creation_overwrites(bot_member.guild_permissions, initial_overwrites)
             create_reason = f"Temporary VC created for {member}"
             create_kwargs = {
                 "name": channel_name,
@@ -1940,21 +1971,36 @@ class TempVCSystem:
                 "reason": create_reason,
             }
 
-            temp_channel = await member.guild.create_voice_channel(**create_kwargs, overwrites=initial_overwrites)
+            try:
+                temp_channel = await member.guild.create_voice_channel(**create_kwargs, overwrites=initial_overwrites)
+            except discord.Forbidden as exc:
+                raise PermissionError(
+                    f"Discord denied the channel creation request (code {exc.code}). "
+                    "Check Manage Channels in the temporary VC category and the bot's role hierarchy."
+                ) from exc
             moved = False
             try:
                 await self.upsert_entry(temp_channel.id, base_entry)
                 if not in_generator():
                     return None
-                await member.move_to(temp_channel, reason="Moved to generated temporary VC")
+                try:
+                    await member.move_to(temp_channel, reason="Moved to generated temporary VC")
+                except discord.Forbidden as exc:
+                    raise PermissionError(
+                        f"Discord denied the move into the new room (code {exc.code}). "
+                        "Check View Channel, Connect, and Move Members for the bot in the temporary VC category."
+                    ) from exc
                 moved = True
             finally:
                 if not moved:
                     try:
                         await temp_channel.delete(reason="Temporary VC setup did not complete")
                     except discord.NotFound:
-                        pass
-                    await self.remove_entry(temp_channel.id)
+                        await self.remove_entry(temp_channel.id)
+                    except discord.HTTPException as exc:
+                        print(f"[VC_GENERATOR] Could not clean up unused room {temp_channel.id}: {exc}")
+                    else:
+                        await self.remove_entry(temp_channel.id)
 
             await self._emit_log_channel_message(
                 member.guild,

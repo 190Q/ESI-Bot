@@ -104,11 +104,18 @@ Different parts of the project read different key slots, so it is worth filling 
 | `RUN_LIVE_TESTS` | No | `tests/` | Set to `1` to run tests that hit live Minecraft APIs |
 | `BACKUP_ON_RESTART` | No | `bot.py` | Set to `0` to skip the automatic backup before the daily 00:00 restart |
 | `BACKUP_DEST` | No | `utils/backup.py` | Directory to hold backup runs (default: `backups/` next to the repository) |
+| `ESI_APPLICATION_BOT_TOKEN` | No | `commands/tickets/application_polls.py` | Shared secret for monitoring website application polls |
 
 Notes:
 
 - The bot starts without any Wynncraft keys, but prints a warning and all Wynncraft-backed features will fail.
 - Key slots are deliberately spread across components so that heavy trackers do not exhaust the same rate limit as interactive commands.
+
+### Website application polls
+
+Set `ESI_APPLICATION_BOT_TOKEN` to the same long, randomly generated secret in the bot's `.env` and the website's environment, then restart both services. Keep the secret private and never commit it. The bot connects to the website at `http://127.0.0.1:5000`, so both services must share that loopback interface.
+
+The monitor checks pending polls at startup and every minute, including polls ended early. The bot must be able to view the channel or thread and read its message history. Polls that cannot be fetched are left pending and retried; an unavailable website or missing token will not stop the bot.
 
 ---
 
@@ -488,6 +495,7 @@ Commands check permissions through `utils/permissions.has_roles(user, role_ids)`
 python tests/test_grok_reply_listener.py
 python tests/test_send_war_camp_announcement.py   # dry run, never sends
 python -m unittest tests.test_alt_check_minecraft
+python -m unittest scripts.test_application_polls
 ```
 
 The Minecraft tests are offline by default; set `RUN_LIVE_TESTS=1` to hit the real APIs.

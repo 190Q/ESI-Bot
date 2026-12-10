@@ -1077,7 +1077,8 @@ def save_player_and_raid_stats(
                 canyon_colossus INTEGER DEFAULT 0,
                 orphions_nexus INTEGER DEFAULT 0,
                 grootslangs INTEGER DEFAULT 0,
-                nameless_anomaly INTEGER DEFAULT 0
+                nameless_anomaly INTEGER DEFAULT 0,
+                wartorn_palace INTEGER DEFAULT 0
             )
             """
         )
@@ -1086,8 +1087,8 @@ def save_player_and_raid_stats(
             graid_list = graids["list"]
             cursor.execute(
                 """
-                INSERT INTO guild_raid_stats (username, uuid, total_graids, canyon_colossus, orphions_nexus, grootslangs, nameless_anomaly)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO guild_raid_stats (username, uuid, total_graids, canyon_colossus, orphions_nexus, grootslangs, nameless_anomaly, wartorn_palace)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     member.get("username"),
@@ -1097,6 +1098,7 @@ def save_player_and_raid_stats(
                     graid_list.get("Orphion's Nexus of Light", 0) if graid_list is not None else None,
                     graid_list.get("Nest of the Grootslangs", 0) if graid_list is not None else None,
                     graid_list.get("The Nameless Anomaly", 0) if graid_list is not None else None,
+                    graid_list.get("The Wartorn Palace", 0) if graid_list is not None else None,
                 ),
             )
         guild_raid_count = len(guild_members)

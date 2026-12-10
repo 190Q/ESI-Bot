@@ -13,7 +13,6 @@ from _vc_core import (
     clamp,
     PRIVILEGED_ROLE_IDS,
     OWNER_ID,
-    MAX_PERMIT_TARGETS_PER_ACTION,
     REGION_OPTIONS,
 )
 
@@ -40,7 +39,74 @@ class UserBoundView(View):
         await errors.UNEXPECTED_ERROR.send(interaction)
 
 
-class PermitSelectorView(UserBoundView):
+class PagedTargetSelectorView(UserBoundView):
+    page_size = 20
+
+    def _setup_selector(self, guild: discord.Guild, action: str, callback):
+        self.guild = guild
+        self.action = action
+        self.page = 0
+        self.selector = discord.ui.MentionableSelect(min_values=0, max_values=25, row=0)
+        self.selector.callback = callback
+        self.add_item(self.selector)
+        self.previous_page = discord.ui.Button(label="Previous", row=2)
+        self.previous_page.callback = self._previous_page
+        self.add_item(self.previous_page)
+        self.next_page = discord.ui.Button(label="Next", row=2)
+        self.next_page.callback = self._next_page
+        self.add_item(self.next_page)
+        self._refresh_page()
+
+    def _refresh_page(self):
+        values = [
+            discord.SelectDefaultValue(id=user_id, type=discord.SelectDefaultValueType.user)
+            for user_id in self.pending_user_ids
+            if self.guild.get_member(user_id)
+        ] + [
+            discord.SelectDefaultValue(id=role_id, type=discord.SelectDefaultValueType.role)
+            for role_id in self.pending_role_ids
+            if self.guild.get_role(role_id)
+        ]
+        page_count = max(1, (len(values) + self.page_size - 1) // self.page_size)
+        self.page = min(self.page, page_count - 1)
+        start = self.page * self.page_size
+        self.selector.default_values = values[start:start + self.page_size]
+        self.selector.placeholder = f"Page {self.page + 1}/{page_count}: select users/roles to {self.action}"
+        self.previous_page.disabled = self.page == 0
+        self.next_page.label = f"Next ({self.page + 1}/{page_count})"
+        self.next_page.disabled = self.page >= page_count - 1
+
+    def _update_selected_page(self, guild: discord.Guild):
+        user_ids, role_ids, ignored = self._collect_selected_ids(guild)
+        page_users = {
+            value.id for value in self.selector.default_values
+            if value.type == discord.SelectDefaultValueType.user
+        }
+        page_roles = {
+            value.id for value in self.selector.default_values
+            if value.type == discord.SelectDefaultValueType.role
+        }
+        self.pending_user_ids = list(dict.fromkeys(
+            [uid for uid in self.pending_user_ids if uid not in page_users or uid in user_ids] + user_ids
+        ))
+        self.pending_role_ids = list(dict.fromkeys(
+            [rid for rid in self.pending_role_ids if rid not in page_roles or rid in role_ids] + role_ids
+        ))
+        self.ignored_targets = list(dict.fromkeys(self.ignored_targets + ignored))
+        self._refresh_page()
+
+    async def _previous_page(self, interaction: discord.Interaction):
+        self.page -= 1
+        self._refresh_page()
+        await interaction.response.edit_message(view=self)
+
+    async def _next_page(self, interaction: discord.Interaction):
+        self.page += 1
+        self._refresh_page()
+        await interaction.response.edit_message(view=self)
+
+
+class PermitSelectorView(PagedTargetSelectorView):
     def __init__(
         self,
         system: TempVCSystem,
@@ -51,6 +117,8 @@ class PermitSelectorView(UserBoundView):
         default_role_ids: Optional[List[int]] = None,
         banned_user_ids: Optional[List[int]] = None,
         banned_role_ids: Optional[List[int]] = None,
+        *,
+        guild: discord.Guild,
     ):
         super().__init__(requester_id=requester_id, timeout=180)
         self.system = system
@@ -70,24 +138,8 @@ class PermitSelectorView(UserBoundView):
         ]
         self.ignored_targets: List[str] = []
 
-        default_values = [
-            discord.SelectDefaultValue(id=user_id, type=discord.SelectDefaultValueType.user)
-            for user_id in self.pending_user_ids
-        ] + [
-            discord.SelectDefaultValue(id=role_id, type=discord.SelectDefaultValueType.role)
-            for role_id in self.pending_role_ids
-        ]
-        default_values = default_values[:25]
-        max_values = min(25, max(MAX_PERMIT_TARGETS_PER_ACTION, len(default_values), 1))
+        self._setup_selector(guild, "permit", self._permit_callback)
 
-        self.selector = discord.ui.MentionableSelect(
-            placeholder="Select users/roles to permit",
-            min_values=0,
-            max_values=max_values,
-            default_values=default_values,
-        )
-        self.selector.callback = self._permit_callback
-        self.add_item(self.selector)
     def _collect_selected_ids(self, guild: discord.Guild) -> tuple[List[int], List[int], List[str]]:
         selected_user_ids: List[int] = []
         selected_role_ids: List[int] = []
@@ -132,7 +184,8 @@ class PermitSelectorView(UserBoundView):
             await errors.NO_PERMISSION.send(interaction)
             return
 
-        self.pending_user_ids, self.pending_role_ids, self.ignored_targets = self._collect_selected_ids(interaction.guild)
+        self._update_selected_page(interaction.guild)
+        await interaction.edit_original_response(view=self)
 
     def _format_users(self, guild: discord.Guild, ids: set[int]) -> str:
         mentions = []
@@ -265,7 +318,7 @@ class PermitSelectorView(UserBoundView):
         await interaction.response.edit_message(content=None, embed=embed, view=None)
         self.stop()
 
-class BanSelectorView(UserBoundView):
+class BanSelectorView(PagedTargetSelectorView):
     def __init__(
         self,
         system: TempVCSystem,
@@ -274,6 +327,8 @@ class BanSelectorView(UserBoundView):
         owner_id: int,
         default_user_ids: Optional[List[int]] = None,
         default_role_ids: Optional[List[int]] = None,
+        *,
+        guild: discord.Guild,
     ):
         super().__init__(requester_id=requester_id, timeout=180)
         self.system = system
@@ -291,24 +346,7 @@ class BanSelectorView(UserBoundView):
         ]
         self.ignored_targets: List[str] = []
 
-        default_values = [
-            discord.SelectDefaultValue(id=user_id, type=discord.SelectDefaultValueType.user)
-            for user_id in self.pending_user_ids
-        ] + [
-            discord.SelectDefaultValue(id=role_id, type=discord.SelectDefaultValueType.role)
-            for role_id in self.pending_role_ids
-        ]
-        default_values = default_values[:25]
-        max_values = min(25, max(MAX_PERMIT_TARGETS_PER_ACTION, len(default_values), 1))
-
-        self.selector = discord.ui.MentionableSelect(
-            placeholder="Select users/roles to ban",
-            min_values=0,
-            max_values=max_values,
-            default_values=default_values,
-        )
-        self.selector.callback = self._ban_callback
-        self.add_item(self.selector)
+        self._setup_selector(guild, "ban", self._ban_callback)
 
     def _collect_selected_ids(self, guild: discord.Guild) -> tuple[List[int], List[int], List[str]]:
         selected_user_ids: List[int] = []
@@ -348,7 +386,8 @@ class BanSelectorView(UserBoundView):
             await errors.NO_PERMISSION.send(interaction)
             return
 
-        self.pending_user_ids, self.pending_role_ids, self.ignored_targets = self._collect_selected_ids(interaction.guild)
+        self._update_selected_page(interaction.guild)
+        await interaction.edit_original_response(view=self)
 
     def _format_users(self, guild: discord.Guild, ids: set[int]) -> str:
         mentions = []
@@ -911,7 +950,7 @@ class TemplateSelectView(UserBoundView):
         await self.system.upsert_entry(channel.id, entry)
         await send_ephemeral(interaction, f"✅ Template **{template_name}** applied.")
 
-class PresetPermitSelectorView(UserBoundView):
+class PresetPermitSelectorView(PagedTargetSelectorView):
     def __init__(
         self,
         builder_view: "PresetBuilderView",
@@ -919,6 +958,8 @@ class PresetPermitSelectorView(UserBoundView):
         default_role_ids: Optional[List[int]] = None,
         banned_user_ids: Optional[List[int]] = None,
         banned_role_ids: Optional[List[int]] = None,
+        *,
+        guild: discord.Guild,
     ):
         super().__init__(requester_id=builder_view.requester_id, timeout=180)
         self.builder_view = builder_view
@@ -937,24 +978,7 @@ class PresetPermitSelectorView(UserBoundView):
         ]
         self.ignored_targets: List[str] = []
 
-        default_values = [
-            discord.SelectDefaultValue(id=user_id, type=discord.SelectDefaultValueType.user)
-            for user_id in self.pending_user_ids
-        ] + [
-            discord.SelectDefaultValue(id=role_id, type=discord.SelectDefaultValueType.role)
-            for role_id in self.pending_role_ids
-        ]
-        default_values = default_values[:25]
-        max_values = min(25, max(MAX_PERMIT_TARGETS_PER_ACTION, len(default_values), 1))
-
-        self.selector = discord.ui.MentionableSelect(
-            placeholder="Select users/roles to permit",
-            min_values=0,
-            max_values=max_values,
-            default_values=default_values,
-        )
-        self.selector.callback = self._permit_callback
-        self.add_item(self.selector)
+        self._setup_selector(guild, "permit", self._permit_callback)
 
     def _collect_selected_ids(self, guild: discord.Guild) -> tuple[List[int], List[int], List[str]]:
         selected_user_ids: List[int] = []
@@ -993,8 +1017,8 @@ class PresetPermitSelectorView(UserBoundView):
         if interaction.guild is None:
             await errors.send_custom_error(interaction, "Server Only", "This command can only be used in a server.")
             return
-        self.pending_user_ids, self.pending_role_ids, self.ignored_targets = self._collect_selected_ids(interaction.guild)
-        await interaction.response.defer()
+        self._update_selected_page(interaction.guild)
+        await interaction.response.edit_message(view=self)
 
     def _format_users(self, guild: discord.Guild, ids: set[int]) -> str:
         mentions = []
@@ -1095,12 +1119,14 @@ class PresetPermitSelectorView(UserBoundView):
         self.stop()
 
 
-class PresetBanSelectorView(UserBoundView):
+class PresetBanSelectorView(PagedTargetSelectorView):
     def __init__(
         self,
         builder_view: "PresetBuilderView",
         default_user_ids: Optional[List[int]] = None,
         default_role_ids: Optional[List[int]] = None,
+        *,
+        guild: discord.Guild,
     ):
         super().__init__(requester_id=builder_view.requester_id, timeout=180)
         self.builder_view = builder_view
@@ -1117,24 +1143,7 @@ class PresetBanSelectorView(UserBoundView):
         ]
         self.ignored_targets: List[str] = []
 
-        default_values = [
-            discord.SelectDefaultValue(id=user_id, type=discord.SelectDefaultValueType.user)
-            for user_id in self.pending_user_ids
-        ] + [
-            discord.SelectDefaultValue(id=role_id, type=discord.SelectDefaultValueType.role)
-            for role_id in self.pending_role_ids
-        ]
-        default_values = default_values[:25]
-        max_values = min(25, max(MAX_PERMIT_TARGETS_PER_ACTION, len(default_values), 1))
-
-        self.selector = discord.ui.MentionableSelect(
-            placeholder="Select users/roles to ban",
-            min_values=0,
-            max_values=max_values,
-            default_values=default_values,
-        )
-        self.selector.callback = self._ban_callback
-        self.add_item(self.selector)
+        self._setup_selector(guild, "ban", self._ban_callback)
 
     def _collect_selected_ids(self, guild: discord.Guild) -> tuple[List[int], List[int], List[str]]:
         selected_user_ids: List[int] = []
@@ -1167,8 +1176,8 @@ class PresetBanSelectorView(UserBoundView):
         if interaction.guild is None:
             await errors.send_custom_error(interaction, "Server Only", "This command can only be used in a server.")
             return
-        self.pending_user_ids, self.pending_role_ids, self.ignored_targets = self._collect_selected_ids(interaction.guild)
-        await interaction.response.defer()
+        self._update_selected_page(interaction.guild)
+        await interaction.response.edit_message(view=self)
 
     def _format_users(self, guild: discord.Guild, ids: set[int]) -> str:
         mentions = []
@@ -1749,8 +1758,7 @@ class PresetBuilderView(UserBoundView):
                 continue
             if normalized in banned_user_ids:
                 continue
-            if interaction.guild.get_member(normalized):
-                default_user_ids.append(normalized)
+            default_user_ids.append(normalized)
 
         default_role_ids = []
         for role_id in self.draft_settings.get("permitted_roles", []):
@@ -1762,10 +1770,8 @@ class PresetBuilderView(UserBoundView):
                 continue
             if normalized in banned_role_ids:
                 continue
-            if interaction.guild.get_role(normalized):
-                default_role_ids.append(normalized)
+            default_role_ids.append(normalized)
 
-        editable_count = min(25, max(MAX_PERMIT_TARGETS_PER_ACTION, len(default_user_ids) + len(default_role_ids), 1))
         await send_ephemeral(
             interaction,
             embed=discord.Embed(
@@ -1774,7 +1780,7 @@ class PresetBuilderView(UserBoundView):
                     "Edit the draft access list below. Keep selected entries to retain access, unselect to remove.\n"
                     "A permitted user keeps access even if a role they hold is banned.\n"
                     "Changes are only applied when you click Save; Cancel discards them.\n"
-                    f"You can choose up to {editable_count} entries."
+                    "Use Previous and Next to edit other pages. Each selection can include up to 25 entries."
                 ),
                 color=0x5865F2,
             ),
@@ -1784,6 +1790,7 @@ class PresetBuilderView(UserBoundView):
                 default_role_ids=default_role_ids,
                 banned_user_ids=list(banned_user_ids),
                 banned_role_ids=list(banned_role_ids),
+                guild=interaction.guild,
             ),
         )
 
@@ -1804,8 +1811,7 @@ class PresetBuilderView(UserBoundView):
                 continue
             if normalized in blocked_user_ids:
                 continue
-            if interaction.guild.get_member(normalized):
-                default_user_ids.append(normalized)
+            default_user_ids.append(normalized)
 
         default_role_ids = []
         for role_id in self.draft_settings.get("banned_roles", []):
@@ -1815,10 +1821,8 @@ class PresetBuilderView(UserBoundView):
                 continue
             if normalized in privileged_role_ids:
                 continue
-            if interaction.guild.get_role(normalized):
-                default_role_ids.append(normalized)
+            default_role_ids.append(normalized)
 
-        editable_count = min(25, max(MAX_PERMIT_TARGETS_PER_ACTION, len(default_user_ids) + len(default_role_ids), 1))
         await send_ephemeral(
             interaction,
             embed=discord.Embed(
@@ -1827,7 +1831,7 @@ class PresetBuilderView(UserBoundView):
                     "Select users/roles that should be blocked by this draft preset.\n"
                     "Banned targets cannot see, join, or knock when this preset is applied.\n"
                     "Changes are only applied when you click Save; Cancel discards them.\n"
-                    f"You can choose up to {editable_count} entries."
+                    "Use Previous and Next to edit other pages. Each selection can include up to 25 entries."
                 ),
                 color=0xED4245,
             ),
@@ -1835,6 +1839,7 @@ class PresetBuilderView(UserBoundView):
                 self,
                 default_user_ids=default_user_ids,
                 default_role_ids=default_role_ids,
+                guild=interaction.guild,
             ),
         )
 
@@ -2522,8 +2527,7 @@ class VCPanelView(UserBoundView):
                 continue
             if normalized in banned_user_ids:
                 continue
-            if interaction.guild.get_member(normalized):
-                default_user_ids.append(normalized)
+            default_user_ids.append(normalized)
 
         default_role_ids = []
         for role_id in entry.get("permitted_roles", []):
@@ -2535,10 +2539,8 @@ class VCPanelView(UserBoundView):
                 continue
             if normalized in banned_role_ids:
                 continue
-            if interaction.guild.get_role(normalized):
-                default_role_ids.append(normalized)
+            default_role_ids.append(normalized)
 
-        editable_count = min(25, max(MAX_PERMIT_TARGETS_PER_ACTION, len(default_user_ids) + len(default_role_ids)))
         await send_ephemeral(
             interaction,
             embed=discord.Embed(
@@ -2547,7 +2549,7 @@ class VCPanelView(UserBoundView):
                     "Edit the access list below. Keep selected entries to retain access, unselect to remove.\n"
                     "A permitted user keeps access even if a role they hold is banned.\n"
                     "Changes are only applied when you click Save; Cancel discards them.\n"
-                    f"You can choose up to {editable_count} entries."
+                    "Use Previous and Next to edit other pages. Each selection can include up to 25 entries."
                 ),
                 color=0x5865F2,
             ),
@@ -2560,6 +2562,7 @@ class VCPanelView(UserBoundView):
                 default_role_ids=default_role_ids,
                 banned_user_ids=list(banned_user_ids),
                 banned_role_ids=list(banned_role_ids),
+                guild=interaction.guild,
             ),
         )
 
@@ -2581,8 +2584,7 @@ class VCPanelView(UserBoundView):
                 continue
             if normalized in blocked_user_ids:
                 continue
-            if interaction.guild.get_member(normalized):
-                default_user_ids.append(normalized)
+            default_user_ids.append(normalized)
 
         default_role_ids = []
         for role_id in entry.get("banned_roles", []):
@@ -2592,10 +2594,8 @@ class VCPanelView(UserBoundView):
                 continue
             if normalized in privileged_role_ids:
                 continue
-            if interaction.guild.get_role(normalized):
-                default_role_ids.append(normalized)
+            default_role_ids.append(normalized)
 
-        editable_count = min(25, max(MAX_PERMIT_TARGETS_PER_ACTION, len(default_user_ids) + len(default_role_ids)))
         await send_ephemeral(
             interaction,
             embed=discord.Embed(
@@ -2604,7 +2604,7 @@ class VCPanelView(UserBoundView):
                     "Select users/roles that should be completely blocked from this VC.\n"
                     "Banned targets cannot see, join, or knock on this channel.\n"
                     "Changes are only applied when you click Save; Cancel discards them.\n"
-                    f"You can choose up to {editable_count} entries."
+                    "Use Previous and Next to edit other pages. Each selection can include up to 25 entries."
                 ),
                 color=0xED4245,
             ),
@@ -2615,6 +2615,7 @@ class VCPanelView(UserBoundView):
                 owner_id=owner_id,
                 default_user_ids=default_user_ids,
                 default_role_ids=default_role_ids,
+                guild=interaction.guild,
             ),
         )
 

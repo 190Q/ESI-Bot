@@ -494,9 +494,10 @@ def apply_graid_fault_offset(
     return max(0, raw_total - fault_offset), stale_offset
 
 
-def extract_guild_raid_payload(member: dict) -> dict:
+def extract_guild_raid_payload(member: dict, *, preserve_missing: bool = False) -> dict:
+    missing_list = None if preserve_missing else {}
     if not isinstance(member, dict):
-        return {"total": 0, "list": {}}
+        return {"total": 0, "list": missing_list}
 
     candidates = [
         member.get("guildRaids"),
@@ -506,14 +507,14 @@ def extract_guild_raid_payload(member: dict) -> dict:
     for candidate in candidates:
         if isinstance(candidate, dict):
             total = int(candidate.get("total", 0) or 0)
-            per_raid = candidate.get("list", {})
+            per_raid = candidate.get("list")
             if not isinstance(per_raid, dict):
-                per_raid = {}
+                per_raid = missing_list
             return {"total": total, "list": per_raid}
         if isinstance(candidate, (int, float)):
-            return {"total": int(candidate), "list": {}}
+            return {"total": int(candidate), "list": missing_list}
 
-    return {"total": 0, "list": {}}
+    return {"total": 0, "list": missing_list}
 
 
 def update_aspects_from_guild_data(
@@ -1081,8 +1082,8 @@ def save_player_and_raid_stats(
             """
         )
         for member in guild_members:
-            graids = extract_guild_raid_payload(member)
-            graid_list = graids.get("list", {})
+            graids = extract_guild_raid_payload(member, preserve_missing=True)
+            graid_list = graids["list"]
             cursor.execute(
                 """
                 INSERT INTO guild_raid_stats (username, uuid, total_graids, canyon_colossus, orphions_nexus, grootslangs, nameless_anomaly)
@@ -1092,10 +1093,10 @@ def save_player_and_raid_stats(
                     member.get("username"),
                     member.get("uuid"),
                     graids.get("total", 0) if isinstance(graids, dict) else 0,
-                    graid_list.get("The Canyon Colossus", 0),
-                    graid_list.get("Orphion's Nexus of Light", 0),
-                    graid_list.get("Nest of the Grootslangs", 0),
-                    graid_list.get("The Nameless Anomaly", 0),
+                    graid_list.get("The Canyon Colossus", 0) if graid_list is not None else None,
+                    graid_list.get("Orphion's Nexus of Light", 0) if graid_list is not None else None,
+                    graid_list.get("Nest of the Grootslangs", 0) if graid_list is not None else None,
+                    graid_list.get("The Nameless Anomaly", 0) if graid_list is not None else None,
                 ),
             )
         guild_raid_count = len(guild_members)

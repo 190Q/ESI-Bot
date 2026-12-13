@@ -20,6 +20,7 @@ from guild_queue import (
     get_queue_position, move_in_queue, switch_queue_type,
     _effective_position, VETERAN_ROLE_ID, get_guild_capacity,
     get_pending_invites, add_pending_invite, remove_pending_invite,
+    get_capacity_override, set_capacity_override, clear_capacity_override,
     PENDING_INVITE_TTL_DAYS,
 )
 
@@ -117,10 +118,13 @@ def _add_capacity_field(embed):
     slots = max_slots - effective_count
     breakdown = ""
     if pending_count > 0 and player_count is not None:
+        guild_label = "simulated in guild" if capacity.get('capacity_overridden') else "in guild"
         breakdown = (
-            f"\n({player_count} in guild + {pending_count} pending "
+            f"\n({player_count} {guild_label} + {pending_count} pending "
             f"invite{'s' if pending_count != 1 else ''})"
         )
+    if capacity.get('capacity_overridden'):
+        breakdown += "\n⚠️ Capacity override active. See Capacity Override for details."
     if slots > 0:
         emoji = "🟢" if slots >= 5 else "🟡" if slots >= 1 else "🔴"
         embed.add_field(
@@ -306,6 +310,10 @@ class QueueMainView(View):
         pending_btn.callback = self.pending_callback
         self.add_item(pending_btn)
 
+        capacity_btn = discord.ui.Button(label="Capacity Override", style=discord.ButtonStyle.secondary, emoji="⚙️")
+        capacity_btn.callback = self.capacity_callback
+        self.add_item(capacity_btn)
+
     async def add_callback(self, interaction: discord.Interaction):
         await interaction.response.send_modal(AddPlayerModal(self.bot))
 
@@ -356,6 +364,137 @@ class QueueMainView(View):
     async def pending_callback(self, interaction: discord.Interaction):
         view = PendingInvitesView(self.bot, restricted=self.restricted)
         await interaction.response.edit_message(embed=view.build_embed(), view=view)
+
+    async def capacity_callback(self, interaction: discord.Interaction):
+        if not has_roles(interaction.user, ALLOWED_ROLES):
+            await errors.NO_PERMISSION.send(interaction)
+            return
+        from manage_tickets import is_bot_owner
+        view = QueueCapacityOverrideView(self.bot, owner=is_bot_owner(interaction.user))
+        await interaction.response.edit_message(embed=view.build_embed(), view=view)
+
+
+async def _refresh_capacity_tickets(interaction, previous_capacity):
+    try:
+        from manage_tickets import _available_guild_slots, _rerender_top_queue_tickets
+        previous = _available_guild_slots(previous_capacity)
+        current = _available_guild_slots(get_guild_capacity())
+        await _rerender_top_queue_tickets(interaction, max(previous, current))
+        return True
+    except (OSError, discord.HTTPException, KeyError, TypeError, ValueError) as exc:
+        print(f"[QUEUE CMD] Failed to refresh tickets after capacity change: {exc}")
+        return False
+
+
+class QueueCapacityOverrideView(View):
+    def __init__(self, bot, owner=False):
+        super().__init__(timeout=None)
+        self.bot = bot
+
+        back_btn = discord.ui.Button(label="Back", style=discord.ButtonStyle.secondary, emoji="◀️")
+        back_btn.callback = self.back_callback
+        self.add_item(back_btn)
+
+        if owner:
+            set_btn = discord.ui.Button(label="Set Override", style=discord.ButtonStyle.primary)
+            set_btn.callback = self.set_callback
+            self.add_item(set_btn)
+
+            clear_btn = discord.ui.Button(
+                label="Clear Override", style=discord.ButtonStyle.danger,
+                disabled=get_capacity_override() is None,
+            )
+            clear_btn.callback = self.clear_callback
+            self.add_item(clear_btn)
+
+    def build_embed(self, notice=None):
+        override = get_capacity_override()
+        active = override is not None and "open_slots" in override
+        lines = []
+        if notice:
+            lines.append(notice)
+        if active:
+            lines.append(f"**Status:** Active - `{override['open_slots']}` simulated in-game slot(s) before pending invites.")
+            source = override.get("source")
+            if source:
+                lines.append(f"**Last set using:** {discord.utils.escape_markdown(str(source))[:150]}")
+            else:
+                lines.append("**Last set using:** Not recorded for this override.")
+            actor = override.get("set_by")
+            if isinstance(actor, int) and actor > 0:
+                lines.append(f"**Last set by:** <@{actor}>")
+            raw_set_at = override.get("set_at")
+            if isinstance(raw_set_at, str):
+                try:
+                    set_at = datetime.fromisoformat(raw_set_at)
+                except ValueError:
+                    set_at = None
+                if set_at:
+                    if set_at.tzinfo is None:
+                        set_at = set_at.replace(tzinfo=UTC)
+                    lines.append(f"**Last set:** {discord.utils.format_dt(set_at, 'R')}")
+        else:
+            lines.append("**Status:** Off - using the tracked guild capacity.")
+        lines.append(
+            "**How it activates:** The bot owner can set it here, or use "
+            "**Set Capacity Override**, **Open +1 Slot**, or **Force Guild Full** "
+            "in `/manage_tickets` → a ticket → **Debug**. It does not activate "
+            "automatically when the guild is full and remains active until cleared. "
+            "A manually created `data/guild_capacity_override.json` with an "
+            "`open_slots` value also enables it."
+        )
+        lines.append(
+            "The override is for testing; pending invites still reserve slots. "
+            "Changing it here refreshes ticket controls but does not send slot notifications. "
+            "Only the bot owner can change it."
+        )
+        embed = discord.Embed(
+            title="⚙️ Capacity Override",
+            description="\n\n".join(lines),
+            color=0xFFA500 if active else 0x0099FF,
+            timestamp=datetime.now(UTC),
+        )
+        _add_capacity_field(embed)
+        return embed
+
+    async def interaction_check(self, interaction: discord.Interaction):
+        if not has_roles(interaction.user, ALLOWED_ROLES):
+            await errors.NO_PERMISSION.send(interaction)
+            return False
+        return True
+
+    async def back_callback(self, interaction: discord.Interaction):
+        view = QueueMainView(self.bot, restricted=is_restricted_user(interaction.user))
+        await interaction.response.edit_message(embed=_build_queue_embed(), view=view)
+
+    async def set_callback(self, interaction: discord.Interaction):
+        from manage_tickets import is_bot_owner
+        if not is_bot_owner(interaction.user):
+            await errors.NO_PERMISSION.send(interaction)
+            return
+        override = get_capacity_override() or {}
+        await interaction.response.send_modal(
+            QueueCapacityOverrideModal(self.bot, str(override.get("open_slots", 0)))
+        )
+
+    async def clear_callback(self, interaction: discord.Interaction):
+        from manage_tickets import is_bot_owner
+        if not is_bot_owner(interaction.user):
+            await errors.NO_PERMISSION.send(interaction)
+            return
+        previous = get_guild_capacity()
+        await interaction.response.defer()
+        if clear_capacity_override():
+            refreshed = await _refresh_capacity_tickets(interaction, previous)
+            notice = "✅ Capacity override cleared. Tracked guild capacity is now in use."
+            if not refreshed:
+                notice += " Some ticket controls could not be refreshed."
+        elif get_capacity_override() is None:
+            notice = "The capacity override was already cleared."
+        else:
+            notice = "❌ Could not clear the capacity override."
+        view = QueueCapacityOverrideView(self.bot, owner=True)
+        await interaction.edit_original_response(embed=view.build_embed(notice), view=view)
 
 
 class PendingInvitesView(View):
@@ -767,6 +906,46 @@ class QueueTicketDetailView(View):
 # ---------------------------------------------------------------------------
 # Modals
 # ---------------------------------------------------------------------------
+
+class QueueCapacityOverrideModal(Modal, title="Set Capacity Override"):
+    open_slots_input = TextInput(
+        label="In-game slots before pending invites",
+        placeholder="0 = full before pending invites",
+        required=True,
+        max_length=4,
+    )
+
+    def __init__(self, bot, default_value):
+        super().__init__()
+        self.bot = bot
+        self.open_slots_input.default = default_value
+
+    async def on_submit(self, interaction: discord.Interaction):
+        from manage_tickets import is_bot_owner
+        if not is_bot_owner(interaction.user):
+            await errors.NO_PERMISSION.send(interaction)
+            return
+        raw = self.open_slots_input.value.strip()
+        if not raw.isascii() or not raw.isdecimal():
+            await errors.INVALID_INPUT.send(interaction, reason="Enter a non-negative number of in-game slots.")
+            return
+
+        previous = get_guild_capacity()
+        await interaction.response.defer()
+        try:
+            set_capacity_override(
+                int(raw), source="/manage_queue: Set Override", set_by=interaction.user.id
+            )
+        except OSError:
+            await errors.UNEXPECTED_ERROR.send(interaction)
+            return
+        refreshed = await _refresh_capacity_tickets(interaction, previous)
+        notice = f"✅ Capacity override set to `{int(raw)}` in-game slot(s) before pending invites."
+        if not refreshed:
+            notice += " Some ticket controls could not be refreshed."
+        view = QueueCapacityOverrideView(self.bot, owner=True)
+        await interaction.edit_original_response(embed=view.build_embed(notice), view=view)
+
 
 class AddPendingInviteModal(Modal, title="Add Pending Invite"):
     discord_id_input = TextInput(

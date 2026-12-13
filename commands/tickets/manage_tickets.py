@@ -2722,7 +2722,7 @@ def build_debug_embed(message_id, guild):
         if capacity.get('capacity_overridden'):
             override_open = capacity.get('override', {}).get('open_slots')
             queue_lines.append(
-                f"**⚠️ Capacity override active:** simulating `{override_open}` open slot(s)"
+                f"**⚠️ Capacity override active:** simulating `{override_open}` in-game slot(s) before pending invites"
             )
     except Exception as e:
         queue_lines.append(f"**Guild capacity:** *unavailable ({e})*")
@@ -2745,6 +2745,14 @@ def build_debug_embed(message_id, guild):
     embed.add_field(name="Queue", value="\n".join(queue_lines), inline=False)
     embed.set_footer(text="Owner debug panel - changes are applied immediately")
     return embed, app_data
+
+
+def _available_guild_slots(capacity):
+    max_slots = capacity.get('max_slots')
+    effective_count = capacity.get('effective_player_count')
+    if max_slots is None or effective_count is None:
+        return 0
+    return max(0, max_slots - effective_count)
 
 
 async def _notify_slot_opened_safe(bot_instance, open_slots: int) -> int:
@@ -3294,39 +3302,39 @@ class DebugTicketView(View):
         )
 
     async def open_one_slot_callback(self, interaction: discord.Interaction):
-        """Bump the simulated open‑slot count by +1 and fire the real
-        "🔓 Guild Slot(s) Opened" notification, so the debug path is indistinguishable
-        from a genuine member‑leave opening a slot.
-        """
+        """Open a simulated in-game slot and notify if it is not reserved."""
         if not self._guard(interaction):
             await self._reject_non_owner(interaction)
             return
 
         await interaction.response.defer()
 
+        previous_available = _available_guild_slots(get_guild_capacity())
         current = get_capacity_override() or {}
-        previous_open = int(current.get('open_slots', 0))
-        new_open = previous_open + 1
-        set_capacity_override(new_open)
+        new_open = int(current.get('open_slots', 0)) + 1
+        set_capacity_override(new_open, source="/manage_tickets Debug: Open +1 Slot", set_by=interaction.user.id)
+        capacity = get_guild_capacity()
+        available = _available_guild_slots(capacity)
 
         # Re-render the forwarded messages for the top-N queue entries
-        rendered = await _rerender_top_queue_tickets(interaction, max(previous_open, new_open))
+        rendered = await _rerender_top_queue_tickets(interaction, max(previous_available, available))
 
         # Fire the "slot opened" embed
-        sent = await _notify_slot_opened_safe(interaction.client, 1)
-        note_suffix = (
-            f" Slot‑opened notification sent to **{sent}** forwarding channel(s)."
-            if sent else
-            " (No slot‑opened notification was sent - queue empty or no forwarding channel configured.)"
-        )
+        sent = await _notify_slot_opened_safe(interaction.client, available) if available > previous_available else 0
+        if available <= previous_available:
+            note_suffix = " No additional slots are available after pending invites."
+        elif sent:
+            note_suffix = f" Slot‑opened notification sent to **{sent}** forwarding channel(s)."
+        else:
+            note_suffix = " (No slot‑opened notification was sent - queue empty or no forwarding channel configured.)"
         if rendered:
             note_suffix += f" Refreshed the top **{len(rendered)}** queued ticket view(s)."
 
         await self._refresh_panel(
             interaction,
             note=(
-                f"Capacity override set to `{new_open}` open slot(s). "
-                f"`get_guild_capacity()` now reports `is_full = False`."
+                f"Capacity override set to `{new_open}` in-game slot(s) before pending invites. "
+                f"Available after reservations: `{available}`."
                 + note_suffix
             ),
         )
@@ -3339,10 +3347,9 @@ class DebugTicketView(View):
 
         await interaction.response.defer()
 
-        previous_override = get_capacity_override() or {}
-        previous_open = int(previous_override.get('open_slots', 0))
+        previous_open = _available_guild_slots(get_guild_capacity())
 
-        set_capacity_override(0)
+        set_capacity_override(0, source="/manage_tickets Debug: Force Guild Full", set_by=interaction.user.id)
 
         # Re-render the tickets that were previously invitable
         rendered = await _rerender_top_queue_tickets(interaction, previous_open)
@@ -3364,13 +3371,13 @@ class DebugTicketView(View):
 
         await interaction.response.defer()
 
-        previous_override = get_capacity_override() or {}
-        previous_open = int(previous_override.get('open_slots', 0))
+        previous_open = _available_guild_slots(get_guild_capacity())
 
         cleared = clear_capacity_override()
+        available = _available_guild_slots(get_guild_capacity())
 
         # Capacity may have changed either direction
-        rendered = await _rerender_top_queue_tickets(interaction, max(previous_open, 1))
+        rendered = await _rerender_top_queue_tickets(interaction, max(previous_open, available, 1))
 
         suffix = (
             f" Refreshed the top **{len(rendered)}** queued ticket view(s)."
@@ -3385,8 +3392,8 @@ class CapacityOverrideModal(discord.ui.Modal, title="Simulate Guild Capacity"):
     """Modal for setting the simulated number of open guild slots."""
 
     open_slots_input = discord.ui.TextInput(
-        label="Open slots to simulate (0 = full)",
-        placeholder="e.g. 1 for one slot open, 0 to force full",
+        label="In-game slots before pending invites",
+        placeholder="e.g. 1 before pending invites, 0 to force full",
         required=True,
         max_length=4,
     )
@@ -3411,28 +3418,31 @@ class CapacityOverrideModal(discord.ui.Modal, title="Simulate Guild Capacity"):
             await errors.INVALID_INPUT.send(interaction, reason=f"`{raw}` is not a valid integer.")
             return
 
-        # Determine how many slots just "opened" versus the previous override
-        previous_override = get_capacity_override() or {}
-        previous_open = int(previous_override.get('open_slots', 0))
-
-        stored = set_capacity_override(open_slots)
+        previous_open = _available_guild_slots(get_guild_capacity())
+        stored = set_capacity_override(
+            open_slots, source="/manage_tickets Debug: Set Capacity Override", set_by=interaction.user.id
+        )
+        available = _available_guild_slots(get_guild_capacity())
 
         # Re-render the top queued tickets whose invitable status could have changed
         rendered = await _rerender_top_queue_tickets(
-            interaction, max(previous_open, stored['open_slots'])
+            interaction, max(previous_open, available)
         )
 
-        delta = stored['open_slots'] - previous_open
+        delta = available - previous_open
         sent = 0
         if delta > 0:
-            sent = await _notify_slot_opened_safe(interaction.client, delta)
+            sent = await _notify_slot_opened_safe(interaction.client, available)
 
         embed, _ = build_debug_embed(self.message_id, self.guild)
         if embed is None:
             await errors.NOT_FOUND.send(interaction, reason="Ticket data not found.")
             return
 
-        note = f"Capacity override set to `{stored['open_slots']}` open slot(s)."
+        note = (
+            f"Capacity override set to `{stored['open_slots']}` in-game slot(s) before pending invites. "
+            f"Available after reservations: `{available}`."
+        )
         if delta > 0:
             if sent:
                 note += f" Simulated `{delta}` slot(s) opening - notified **{sent}** forwarding channel(s)."

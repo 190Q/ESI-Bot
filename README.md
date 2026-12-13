@@ -230,7 +230,7 @@ Commands are discovered by scanning `commands/**/*.py` at startup — every file
 | `/get_uniform` | Render your Minecraft character wearing an ESI uniform |
 | `/inactivity_hub_setup` | Set up the Inactivity Exemption Hub in a channel |
 | `/refresh_inactivity_requests` | Refresh open inactivity request views and the public roster |
-| `/manage_queue` | Manage the guild member waiting queue and pending invite reservations |
+| `/manage_queue` | Manage the guild member waiting queue, pending invite reservations and capacity overrides |
 | `/request_tome` | Request a tome using your linked Minecraft username (Sindrian Citizen only) |
 | `/link_user` | Link a Discord user to their Minecraft IGN |
 | `/linked_users` | List all stored username matches |

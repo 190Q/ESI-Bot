@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from utils.paths import PROJECT_ROOT, DATA_DIR, DB_DIR
 
 # Paths relative to ESI-Bot root
@@ -24,7 +24,7 @@ PENDING_INVITE_TTL_DAYS = 3
 # Debug override for guild capacity
 #
 # When present, ``get_guild_capacity()`` will synthesize a capacity result that
-# reports ``open_slots`` open slots (``player_count = max_slots - open_slots``).
+# simulates ``open_slots`` in-game slots before pending invites are counted.
 # This lets the bot owner simulate slots opening or the guild being full for
 # end‑to‑end queue testing without having to mutate ``tracked_guild.json``.
 # ---------------------------------------------------------------------------
@@ -41,13 +41,19 @@ def get_capacity_override() -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def set_capacity_override(open_slots: int) -> dict:
-    """Persist a capacity override that reports ``open_slots`` open slots.
+def set_capacity_override(open_slots: int, *, source: str | None = None, set_by: int | None = None) -> dict:
+    """Persist a capacity override for ``open_slots`` before pending invites.
 
     Negative values are clamped to ``0`` (== guild full). Returns the stored
     override dict.
     """
     payload = {"open_slots": max(0, int(open_slots))}
+    if source is not None:
+        payload["source"] = source
+    if set_by is not None:
+        payload["set_by"] = set_by
+    if source is not None or set_by is not None:
+        payload["set_at"] = datetime.now(UTC).isoformat()
     CAPACITY_OVERRIDE_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(CAPACITY_OVERRIDE_FILE, "w") as f:
         json.dump(payload, f)
@@ -86,13 +92,10 @@ def get_max_slots_for_level(guild_level: int) -> int:
 
 
 def _apply_capacity_override(result: dict) -> dict:
-    """If a capacity override is active, rewrite ``result`` to report the
-    overridden number of open slots.
+    """Apply the simulated in-game slot count to ``result``.
 
     The override sets ``player_count = max_slots - open_slots`` (clamped to
-    ``[0, max_slots]``) and recomputes ``is_full``. A ``capacity_overridden``
-    marker plus the raw ``override`` dict is added so callers/UIs can flag
-    that they're seeing simulated data.
+    ``[0, max_slots]``), then counts pending invites as reserved slots.
     """
     override = get_capacity_override()
     if override is None or "open_slots" not in override:
@@ -105,16 +108,18 @@ def _apply_capacity_override(result: dict) -> dict:
 
     open_slots = max(0, min(int(override["open_slots"]), max_slots))
     player_count = max(0, max_slots - open_slots)
+    pending_count = result.get("pending_count", 0) or 0
+    effective_player_count = player_count + pending_count
 
     return {
         **result,
         "max_slots": max_slots,
         "player_count": player_count,
-        "effective_player_count": player_count,
-        "pending_count": 0,
-        "is_full": player_count >= max_slots,
+        "effective_player_count": effective_player_count,
+        "pending_count": pending_count,
+        "is_full": effective_player_count >= max_slots,
         "capacity_overridden": True,
-        "override": {"open_slots": open_slots},
+        "override": {**override, "open_slots": open_slots},
     }
 
 

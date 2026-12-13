@@ -309,14 +309,15 @@ def remove_pending_invite_by_uuid(uuid: str) -> bool:
 
     Returns True if an entry was removed.
     """
-    if not uuid:
+    target_uuid = uuid.replace("-", "").lower() if uuid else ""
+    if not target_uuid:
         return False
     data = load_pending_invites()
     target = None
     for key, entry in data.items():
         if not isinstance(entry, dict):
             continue
-        if (entry.get("uuid") or "").lower() == uuid.lower():
+        if (entry.get("uuid") or "").replace("-", "").lower() == target_uuid:
             target = key
             break
     if target is None:

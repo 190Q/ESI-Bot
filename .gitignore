@@ -257,6 +257,9 @@ config/activity_logger.json
 config/welcome.json
 config/grok_replies.json
 bot_status.json
+nitro_roles.json
+ticket_reminders.json
+tracker_status.json
 
 playtime_tracking.db.filepart
 

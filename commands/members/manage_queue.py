@@ -4,8 +4,9 @@ from discord.ui import Select, View, Modal, TextInput
 import os
 import sys
 from pathlib import Path
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timedelta, timezone
 import json
+from uuid import UUID
 
 # Add tickets directory to path for guild_queue imports
 _TICKETS_DIR = str(Path(__file__).parent.parent / "tickets")
@@ -18,6 +19,8 @@ from guild_queue import (
     load_queue, save_queue, add_to_queue, remove_from_queue,
     get_queue_position, move_in_queue, switch_queue_type,
     _effective_position, VETERAN_ROLE_ID, get_guild_capacity,
+    get_pending_invites, add_pending_invite, remove_pending_invite,
+    PENDING_INVITE_TTL_DAYS,
 )
 
 REQUIRED_ROLES = [
@@ -29,6 +32,7 @@ REQUIRED_ROLES = [
 JUROR_ROLE_ID = 954566591520063510
 
 ALLOWED_ROLES = REQUIRED_ROLES + [JUROR_ROLE_ID]
+PENDING_INVITES_PER_PAGE = 20
 
 
 def is_restricted_user(user):
@@ -298,6 +302,10 @@ class QueueMainView(View):
         tickets_btn.callback = self.tickets_callback
         self.add_item(tickets_btn)
 
+        pending_btn = discord.ui.Button(label="Pending Invites", style=discord.ButtonStyle.secondary, emoji="📨")
+        pending_btn.callback = self.pending_callback
+        self.add_item(pending_btn)
+
     async def add_callback(self, interaction: discord.Interaction):
         await interaction.response.send_modal(AddPlayerModal(self.bot))
 
@@ -344,6 +352,144 @@ class QueueMainView(View):
         embed.description = "Select a queued player's ticket to view details.\n\n" + (embed.description or "")
         view = QueueTicketSelectView(self.bot, restricted=self.restricted)
         await interaction.response.edit_message(embed=embed, view=view)
+
+    async def pending_callback(self, interaction: discord.Interaction):
+        view = PendingInvitesView(self.bot, restricted=self.restricted)
+        await interaction.response.edit_message(embed=view.build_embed(), view=view)
+
+
+class PendingInvitesView(View):
+    def __init__(self, bot, restricted=False, page=0, removing=False):
+        super().__init__(timeout=None)
+        self.bot = bot
+        self.restricted = restricted
+        self.invites = get_pending_invites()
+        self.entries = list(self.invites.items())
+        self.removing = removing and not restricted and bool(self.entries)
+        self.pages = max(1, (len(self.entries) + PENDING_INVITES_PER_PAGE - 1) // PENDING_INVITES_PER_PAGE)
+        self.page = max(0, min(page, self.pages - 1))
+        start = self.page * PENDING_INVITES_PER_PAGE
+        self.page_entries = self.entries[start:start + PENDING_INVITES_PER_PAGE]
+
+        back_btn = discord.ui.Button(label="Back", style=discord.ButtonStyle.secondary, emoji="◀️")
+        back_btn.callback = self.back_callback
+        self.add_item(back_btn)
+
+        if not restricted:
+            add_btn = discord.ui.Button(label="Add Invite", style=discord.ButtonStyle.success, emoji="➕")
+            add_btn.callback = self.add_callback
+            self.add_item(add_btn)
+
+            remove_btn = discord.ui.Button(
+                label="Cancel Removal" if self.removing else "Remove Invite",
+                style=discord.ButtonStyle.secondary if self.removing else discord.ButtonStyle.danger,
+                disabled=not self.entries,
+            )
+            remove_btn.callback = self.remove_callback
+            self.add_item(remove_btn)
+
+        if self.pages > 1:
+            previous_btn = discord.ui.Button(label="Previous", style=discord.ButtonStyle.secondary, disabled=self.page == 0)
+            previous_btn.callback = self.previous_callback
+            self.add_item(previous_btn)
+
+            next_btn = discord.ui.Button(label="Next", style=discord.ButtonStyle.secondary, disabled=self.page == self.pages - 1)
+            next_btn.callback = self.next_callback
+            self.add_item(next_btn)
+
+        if self.removing and self.page_entries:
+            select = Select(
+                placeholder="Select a pending invite to remove...",
+                options=[
+                    discord.SelectOption(
+                        label=(entry.get("username") or "Unknown")[:100],
+                        value=discord_id,
+                        description=f"Discord ID: {discord_id}"[:100],
+                    )
+                    for discord_id, entry in self.page_entries
+                ],
+            )
+            select.callback = self.select_callback
+            self.add_item(select)
+
+    def build_embed(self, notice=None):
+        description = (
+            "These are tracked slot reservations, not live in-game invites. "
+            "Adding or removing one does not send or revoke an invite.\n\n"
+        )
+        if notice:
+            description = f"{notice}\n\n" + description
+        if self.removing:
+            description += "**Select an invite below to remove its reservation.**\n\n"
+
+        if self.page_entries:
+            for discord_id, entry in self.page_entries:
+                username = discord.utils.escape_markdown((entry.get("username") or "Unknown")[:32])
+                invited_at = datetime.fromisoformat(entry["invited_at"])
+                if invited_at.tzinfo is None:
+                    invited_at = invited_at.replace(tzinfo=UTC)
+                expires_at = invited_at + timedelta(days=PENDING_INVITE_TTL_DAYS)
+                description += (
+                    f"**{username}** (<@{discord_id}>)\n"
+                    f"Recorded {discord.utils.format_dt(invited_at, 'R')} · "
+                    f"expires {discord.utils.format_dt(expires_at, 'R')}\n"
+                )
+        else:
+            description += "There are no pending invites."
+
+        embed = discord.Embed(
+            title="📨 Pending Invites",
+            description=description,
+            color=0x0099FF,
+            timestamp=datetime.now(UTC),
+        )
+        _add_capacity_field(embed)
+        embed.set_footer(text=f"{len(self.entries)} pending - Page {self.page + 1}/{self.pages}")
+        return embed
+
+    async def interaction_check(self, interaction: discord.Interaction):
+        if not has_roles(interaction.user, ALLOWED_ROLES):
+            await errors.NO_PERMISSION.send(interaction)
+            return False
+        return True
+
+    async def back_callback(self, interaction: discord.Interaction):
+        view = QueueMainView(self.bot, restricted=is_restricted_user(interaction.user))
+        await interaction.response.edit_message(embed=_build_queue_embed(), view=view)
+
+    async def add_callback(self, interaction: discord.Interaction):
+        if not has_roles(interaction.user, REQUIRED_ROLES):
+            await errors.NO_PERMISSION.send(interaction)
+            return
+        await interaction.response.send_modal(AddPendingInviteModal(self.bot))
+
+    async def remove_callback(self, interaction: discord.Interaction):
+        if not has_roles(interaction.user, REQUIRED_ROLES):
+            await errors.NO_PERMISSION.send(interaction)
+            return
+        view = PendingInvitesView(self.bot, page=self.page, removing=not self.removing)
+        await interaction.response.edit_message(embed=view.build_embed(), view=view)
+
+    async def previous_callback(self, interaction: discord.Interaction):
+        view = PendingInvitesView(self.bot, restricted=is_restricted_user(interaction.user), page=self.page - 1, removing=self.removing)
+        await interaction.response.edit_message(embed=view.build_embed(), view=view)
+
+    async def next_callback(self, interaction: discord.Interaction):
+        view = PendingInvitesView(self.bot, restricted=is_restricted_user(interaction.user), page=self.page + 1, removing=self.removing)
+        await interaction.response.edit_message(embed=view.build_embed(), view=view)
+
+    async def select_callback(self, interaction: discord.Interaction):
+        if not has_roles(interaction.user, REQUIRED_ROLES):
+            await errors.NO_PERMISSION.send(interaction)
+            return
+        discord_id = interaction.data["values"][0]
+        current = get_pending_invites().get(discord_id)
+        if current and current == self.invites.get(discord_id) and remove_pending_invite(discord_id):
+            notice = f"✅ Removed the pending reservation for <@{discord_id}>."
+        else:
+            notice = "The selected reservation has changed or expired. Nothing was removed."
+        view = PendingInvitesView(self.bot, page=self.page, removing=True)
+        await interaction.response.edit_message(embed=view.build_embed(notice), view=view)
 
 
 class QueuePlayerSelectView(View):
@@ -621,6 +767,71 @@ class QueueTicketDetailView(View):
 # ---------------------------------------------------------------------------
 # Modals
 # ---------------------------------------------------------------------------
+
+class AddPendingInviteModal(Modal, title="Add Pending Invite"):
+    discord_id_input = TextInput(
+        label="Discord User ID",
+        placeholder="e.g. 123456789012345678",
+        required=True,
+        max_length=20,
+    )
+    username_input = TextInput(
+        label="Wynncraft Username",
+        placeholder="e.g. PlayerName",
+        required=True,
+        max_length=32,
+    )
+    uuid_input = TextInput(
+        label="Minecraft UUID (optional)",
+        required=False,
+        max_length=36,
+    )
+
+    def __init__(self, bot):
+        super().__init__()
+        self.bot = bot
+
+    async def on_submit(self, interaction: discord.Interaction):
+        if not has_roles(interaction.user, REQUIRED_ROLES):
+            await errors.NO_PERMISSION.send(interaction)
+            return
+
+        discord_id = self.discord_id_input.value.strip()
+        username = self.username_input.value.strip()
+        uuid_text = self.uuid_input.value.strip()
+        if not discord_id.isascii() or not discord_id.isdecimal() or int(discord_id) <= 0 or not username:
+            await errors.INVALID_INPUT.send(interaction, reason="Enter a valid Discord User ID and Wynncraft username.")
+            return
+
+        uuid = None
+        if uuid_text:
+            try:
+                uuid = str(UUID(uuid_text))
+            except ValueError:
+                await errors.INVALID_INPUT.send(interaction, reason="Enter a valid Minecraft UUID or leave it blank.")
+                return
+
+        invites = get_pending_invites()
+        if str(int(discord_id)) in invites:
+            await errors.send_custom_error(interaction, "Already Pending", "This Discord user already has a pending invite. Remove it first to change it.")
+            return
+        if any(
+            (entry.get("username") or "").casefold() == username.casefold()
+            or (uuid and (entry.get("uuid") or "").replace("-", "").lower() == uuid.replace("-", ""))
+            for entry in invites.values()
+        ):
+            await errors.send_custom_error(interaction, "Already Pending", "This player already has a pending invite under another Discord user.")
+            return
+
+        discord_id = int(discord_id)
+        add_pending_invite(username, uuid, discord_id)
+        page = len(invites) // PENDING_INVITES_PER_PAGE
+        view = PendingInvitesView(self.bot, page=page)
+        await interaction.response.edit_message(
+            embed=view.build_embed(f"✅ Added a pending reservation for <@{discord_id}>."),
+            view=view,
+        )
+
 
 class AddPlayerModal(Modal, title="Add Player to Queue"):
     discord_id_input = TextInput(

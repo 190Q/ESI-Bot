@@ -153,6 +153,7 @@ MISC_SEPARATOR_ID = 968121600488656906
 EX_CITIZEN_ID = 706338091312349195
 VETERAN_ID = 914422269802070057
 ALT_ACCOUNT_ID = 1448898522224001174
+ANNIHILATION_PING_ROLE_ID = 1289889075242995722
 
 # Rank configurations with required roles and roles to remove
 RANK_CONFIGS = {
@@ -177,7 +178,8 @@ RANK_CONFIGS = {
         "required_roles": [
             681030746651230351,    # Squire
             SINDRIAN_CITIZEN_ID,   # Sindrian Citizen
-            MISC_SEPARATOR_ID      # Miscellaneous separator
+            MISC_SEPARATOR_ID,     # Miscellaneous separator
+            ANNIHILATION_PING_ROLE_ID
         ],
         "roles_to_remove": [
             554896955638153216,    # Envoy
@@ -192,7 +194,8 @@ RANK_CONFIGS = {
             688438690137243892,    # Knight
             NOBILITY_ID,           # Nobility
             SINDRIAN_CITIZEN_ID,   # Sindrian Citizen
-            MISC_SEPARATOR_ID      # Miscellaneous separator
+            MISC_SEPARATOR_ID,     # Miscellaneous separator
+            ANNIHILATION_PING_ROLE_ID
         ],
         "roles_to_remove": [
             681030746651230351,    # Squire
@@ -208,7 +211,8 @@ RANK_CONFIGS = {
             591769392828776449,    # Viscount
             NOBILITY_ID,           # Nobility
             SINDRIAN_CITIZEN_ID,   # Sindrian Citizen
-            MISC_SEPARATOR_ID      # Miscellaneous separator
+            MISC_SEPARATOR_ID,     # Miscellaneous separator
+            ANNIHILATION_PING_ROLE_ID
         ],
         "roles_to_remove": [
             688438690137243892,    # Knight

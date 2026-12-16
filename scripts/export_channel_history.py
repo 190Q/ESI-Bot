@@ -162,6 +162,25 @@ def _parse_until(raw: str) -> datetime:
     return _parse_datetime(raw, arg_name="--until", end_of_day=True)
 
 
+# Matches a copied Discord link and captures the thread (or post) ID.
+_THREAD_URL_PATTERN = re.compile(
+    r"^https?://(?:\w+\.)?discord(?:app)?\.com/channels/\d+/(\d+)(?:/\d+)?/?$"
+)
+
+
+def _parse_thread_reference(raw: str) -> int:
+    value = str(raw).strip()
+    url_match = _THREAD_URL_PATTERN.fullmatch(value)
+    if url_match:
+        return int(url_match.group(1))
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"Invalid thread reference: {raw!r}. Use a numeric ID or a Discord link."
+        ) from exc
+
+
 def _iso(value: Optional[datetime]) -> Optional[str]:
     return value.astimezone(timezone.utc).isoformat() if value else None
 
@@ -657,6 +676,8 @@ async def _resolve_channels(
     channel_names: List[str],
     *,
     include_threads: bool,
+    thread_ids: Optional[List[int]] = None,
+    parent_channel_ids: Optional[List[int]] = None,
 ) -> tuple[List[discord.abc.GuildChannel], List[str]]:
     resolved: List[discord.abc.GuildChannel] = []
     seen: set[int] = set()
@@ -691,6 +712,35 @@ async def _resolve_channels(
             continue
         for match in matches:
             _add(match)
+    
+    for thread_id in thread_ids or []:
+        thread = guild.get_thread(thread_id)
+        if thread is None:
+            try:
+                fetched = await client.fetch_channel(thread_id)
+            except discord.NotFound:
+                problems.append(f"Thread ID {thread_id} not found (or bot has no access).")
+                continue
+            except discord.Forbidden:
+                problems.append(f"Thread ID {thread_id}: missing access.")
+                continue
+            if not isinstance(fetched, discord.Thread):
+                problems.append(
+                    f"ID {thread_id} is not a thread or forum post (use --channel-id for channels)."
+                )
+                continue
+            if fetched.guild.id != guild.id:
+                problems.append(f"Thread ID {thread_id} does not belong to guild {guild.id}.")
+                continue
+            thread = fetched
+        # The thread must belong to one of the given channels, whether it came from the cache or the API.
+        if thread.parent_id not in (parent_channel_ids or []):
+            problems.append(
+                f"Thread ID {thread_id} is not inside the given channel(s) "
+                f"{', '.join(str(item) for item in parent_channel_ids or [])}."
+            )
+            continue
+        _add(thread)
 
     if include_threads:
         thread_candidates = list(resolved)
@@ -898,6 +948,13 @@ async def _process(client: discord.Client, args: argparse.Namespace) -> int:
     if args.channels_file:
         channel_ids.extend(_load_channel_ids_from_file(Path(args.channels_file).expanduser()))
 
+    if args.thread_id and not channel_ids:
+        print(
+            "--thread-id/--post-id requires --channel-id (the channel or forum containing it).",
+            file=sys.stderr,
+        )
+        return 2
+
     if not channel_ids and not args.channel_name:
         print(
             "No channels selected. Pass --channel-id, --channel-name, or --channels-file "
@@ -906,12 +963,18 @@ async def _process(client: discord.Client, args: argparse.Namespace) -> int:
         )
         return 2
 
+    thread_mode = bool(args.thread_id)
+    if thread_mode and args.channel_name:
+        print("[WARN] --channel-name is ignored when --thread-id/--post-id is used.", file=sys.stderr)
+
     channels, problems = await _resolve_channels(
         client,
         guild,
-        channel_ids,
-        list(args.channel_name),
+        [] if thread_mode else channel_ids,
+        [] if thread_mode else list(args.channel_name),
         include_threads=args.include_threads,
+        thread_ids=list(args.thread_id),
+        parent_channel_ids=channel_ids,
     )
     for problem in problems:
         print(f"[WARN] {problem}", file=sys.stderr)
@@ -1137,6 +1200,18 @@ def _build_parser() -> argparse.ArgumentParser:
         "--include-threads",
         action="store_true",
         help="Also export active and archived threads under the selected channels.",
+    )
+    parser.add_argument(
+        "--thread-id",
+        "--post-id",
+        dest="thread_id",
+        type=_parse_thread_reference,
+        action="append",
+        default=[],
+        help=(
+            "Single thread or forum post to export, as an ID or Discord link. Repeatable. "
+            "Requires --channel-id; when given, only the threads/posts are exported."
+        ),
     )
     parser.add_argument(
         "--list-channels",

@@ -36,9 +36,40 @@ def get_capacity_override() -> dict | None:
     try:
         with open(CAPACITY_OVERRIDE_FILE, "r") as f:
             data = json.load(f)
+        modified_at = datetime.fromtimestamp(CAPACITY_OVERRIDE_FILE.stat().st_mtime, UTC)
     except (json.JSONDecodeError, OSError):
         return None
-    return data if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+
+    tracked = _load_tracked_guild()
+    baseline = data.get("tracked_capacity")
+    current = _tracked_capacity(tracked)
+    changed = baseline is not None and current is not None and baseline != current
+
+    try:
+        set_at = datetime.fromisoformat(data["set_at"])
+        if set_at.tzinfo is None:
+            set_at = set_at.replace(tzinfo=UTC)
+    except (KeyError, TypeError, ValueError):
+        set_at = modified_at
+
+    for event in tracked.get("event_history", []):
+        if not isinstance(event, dict) or event.get("type") not in (
+            "member_joined", "member_left", "member_count_change", "level_change",
+        ):
+            continue
+        try:
+            event_at = datetime.fromisoformat(event["timestamp"])
+            if event_at.tzinfo is None:
+                event_at = event_at.replace(tzinfo=UTC)
+            changed = changed or event_at > set_at
+        except (KeyError, TypeError, ValueError):
+            continue
+
+    if changed and clear_capacity_override():
+        return None
+    return data
 
 
 def set_capacity_override(open_slots: int, *, source: str | None = None, set_by: int | None = None) -> dict:
@@ -47,13 +78,17 @@ def set_capacity_override(open_slots: int, *, source: str | None = None, set_by:
     Negative values are clamped to ``0`` (== guild full). Returns the stored
     override dict.
     """
-    payload = {"open_slots": max(0, int(open_slots))}
+    payload = {
+        "open_slots": max(0, int(open_slots)),
+        "set_at": datetime.now(UTC).isoformat(),
+    }
+    baseline = _tracked_capacity(_load_tracked_guild())
+    if baseline is not None:
+        payload["tracked_capacity"] = baseline
     if source is not None:
         payload["source"] = source
     if set_by is not None:
         payload["set_by"] = set_by
-    if source is not None or set_by is not None:
-        payload["set_at"] = datetime.now(UTC).isoformat()
     CAPACITY_OVERRIDE_FILE.parent.mkdir(parents=True, exist_ok=True)
     with open(CAPACITY_OVERRIDE_FILE, "w") as f:
         json.dump(payload, f)
@@ -69,6 +104,28 @@ def clear_capacity_override() -> bool:
         except OSError:
             return False
     return False
+
+
+def _load_tracked_guild() -> dict:
+    try:
+        with open(TRACKED_GUILD_FILE, "r") as f:
+            data = json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _tracked_capacity(data: dict) -> dict | None:
+    previous = data.get("previous_data")
+    if not isinstance(previous, dict) or previous.get("level") is None:
+        return None
+    members = previous.get("members")
+    if not isinstance(members, dict) or not all(isinstance(rank, list) for rank in members.values()):
+        return None
+    return {
+        "level": previous["level"],
+        "player_count": sum(len(rank) for rank in members.values()),
+    }
 
 
 def _load_guild_slots():

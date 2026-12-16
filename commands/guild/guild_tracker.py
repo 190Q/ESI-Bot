@@ -7,6 +7,7 @@ import asyncio
 import json
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Optional
 from pathlib import Path
 import sys
@@ -426,24 +427,6 @@ async def send_batched_notifications(channel, events):
         
         # Send batched joins
         if joins:
-            # Clear any pending invites for players who just joined the guild
-            try:
-                from guild_queue import (
-                    remove_pending_invite_by_uuid, remove_pending_invite_by_username,
-                )
-                for event in joins:
-                    uuid = event.get("uuid")
-                    uname = event.get("username")
-                    cleared = False
-                    if uuid:
-                        cleared = remove_pending_invite_by_uuid(uuid)
-                    if not cleared and uname:
-                        cleared = remove_pending_invite_by_username(uname)
-                    if cleared:
-                        print(f"[PENDING] Cleared pending invite for {uname} (joined guild)")
-            except Exception as e:
-                print(f"[PENDING] Error clearing pending invites on join: {e}")
-
             lines = []
             for event in joins:
                 escaped_username = discord.utils.escape_markdown(event.get("username", "Unknown"))
@@ -470,9 +453,6 @@ async def send_batched_notifications(channel, events):
             )
             await channel.send(embed=embed)
             
-            # Check queue for open slots after leaves
-            await _check_queue_after_leaves(channel, len(leaves))
-        
         # Send batched rank changes
         if rank_changes:
             lines = []
@@ -604,27 +584,21 @@ async def _check_queue_after_leaves(notification_channel, num_leaves=1):
     drops below ``max_slots``.
     """
     try:
-        from guild_queue import get_max_slots_for_level, get_pending_invites_count
+        from guild_queue import get_guild_capacity
 
-        # Read current member count and level from tracked guild data
-        if not DATA_FILE.exists():
+        capacity = get_guild_capacity()
+        if capacity.get("capacity_overridden"):
             return
-        with open(DATA_FILE, "r") as f:
-            data = json.load(f)
-        guild_data = data.get("previous_data", {})
-        member_count = guild_data.get("member_count")
-        guild_level = guild_data.get("level")
-        if member_count is None or guild_level is None:
+        effective_count = capacity.get("effective_player_count")
+        max_slots = capacity.get("max_slots")
+        if effective_count is None or max_slots is None:
             return
-
-        pending = get_pending_invites_count()
-        max_slots = get_max_slots_for_level(guild_level)
-        open_slots = max_slots - member_count - pending
+        open_slots = max_slots - effective_count
         if open_slots <= 0:
             return
 
         # Only notify if guild was previously at effective capacity
-        previous_count = member_count + num_leaves + pending
+        previous_count = effective_count + num_leaves
         if previous_count < max_slots:
             return
 
@@ -633,6 +607,48 @@ async def _check_queue_after_leaves(notification_channel, num_leaves=1):
         print(f"[QUEUE] Error checking queue after leaves: {e}")
         import traceback
         traceback.print_exc()
+
+
+def _clear_joined_pending_invites(events):
+    from guild_queue import remove_pending_invite_by_uuid, remove_pending_invite_by_username
+
+    for event in events:
+        if event.get("type") != "member_joined":
+            continue
+        uuid = event.get("uuid")
+        username = event.get("username")
+        cleared = bool(uuid and remove_pending_invite_by_uuid(uuid))
+        if not cleared and username:
+            cleared = remove_pending_invite_by_username(username)
+        if cleared:
+            print(f"[PENDING] Cleared pending invite for {username} (joined guild)")
+
+
+async def _refresh_queue_capacity(bot_instance, previous_available):
+    from guild_queue import get_guild_capacity, load_queue
+    from manage_tickets import _rerender_top_queue_tickets
+
+    capacity = get_guild_capacity()
+    max_slots = capacity.get("max_slots")
+    effective_count = capacity.get("effective_player_count")
+    if max_slots is None or effective_count is None:
+        return previous_available
+
+    available = max(0, max_slots - effective_count)
+    if available == previous_available:
+        return available
+
+    if previous_available is None:
+        queue = load_queue()
+        top_count = len(queue.get("veteran", [])) + len(queue.get("normal", []))
+    else:
+        top_count = max(previous_available or 0, available)
+
+    guild = bot_instance.get_guild(MAIN_GUILD_ID)
+    if guild is None:
+        return previous_available
+    await _rerender_top_queue_tickets(SimpleNamespace(guild=guild), top_count)
+    return available
 
 
 async def _check_queue_after_joins(notification_channel):
@@ -901,13 +917,14 @@ def setup(bot_instance, has_required_role, config):
             import traceback
             traceback.print_exc()
     
+    previous_available = None
+
     # Background task to watch for new events from standalone tracker
     @tasks.loop(seconds=5)
     async def guild_notification_watcher():
         """Check for new guild events and send notifications"""
-        if not notifications_enabled:
-            return
-        
+        nonlocal previous_available
+
         try:
             # Drop any pending-invite entries that are older than the TTL so
             # their reserved slots return to the pool even if nothing else
@@ -919,8 +936,19 @@ def setup(bot_instance, has_required_role, config):
                 print(f"[PENDING] Failed to prune expired pending invites: {e}")
 
             new_events = check_for_new_guild_events()
-            
+
             if new_events:
+                try:
+                    _clear_joined_pending_invites(new_events)
+                except Exception as e:
+                    print(f"[PENDING] Error clearing pending invites on join: {e}")
+                leaves = sum(event.get("type") == "member_left" for event in new_events)
+                if leaves:
+                    await _check_queue_after_leaves(None, leaves)
+
+            previous_available = await _refresh_queue_capacity(bot, previous_available)
+
+            if new_events and notifications_enabled:
                 channel = bot.get_channel(1462881693865218150)
                 if channel:
                     await send_batched_notifications(channel, new_events)

@@ -14,7 +14,7 @@ import aiohttp
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from suscard import calculate_suspiciousness, SusCardImageGenerator, WynncraftAPI
-from guild_queue import get_guild_capacity, add_to_queue, get_queue_position, remove_from_queue, extract_username_from_embeds, VETERAN_ROLE_ID
+from guild_queue import get_guild_capacity, load_queue, add_to_queue, get_queue_position, remove_from_queue, extract_username_from_embeds, VETERAN_ROLE_ID
 from blacklist import (
     has_active_guild_ban,
     is_guild_member_application,
@@ -1169,11 +1169,20 @@ class ApplicationMixedView(View):
 
         # is guild full
         is_guild_full = False
+        waiting_in_queue = False
         if app_data.get('app_type', '').lower() != 'envoy':
             try:
                 capacity = get_guild_capacity()
                 if capacity['is_full']:
                     is_guild_full = True
+                elif capacity.get('max_slots') is not None and capacity.get('effective_player_count') is not None:
+                    queue = load_queue()
+                    ordered = queue.get('veteran', []) + queue.get('normal', [])
+                    available = capacity['max_slots'] - capacity['effective_player_count']
+                    waiting_in_queue = any(
+                        entry.get('discord_id') == app_data.get('user_id') and position >= available
+                        for position, entry in enumerate(ordered)
+                    )
             except Exception:
                 pass
         
@@ -1189,6 +1198,9 @@ class ApplicationMixedView(View):
             if is_guild_full:
                 accept_button.disabled = True
                 accept_button.label = "⏳ Guild Full"
+            elif waiting_in_queue:
+                accept_button.disabled = True
+                accept_button.label = "⏳ Waiting in Queue"
             accept_button.callback = self.accept_callback
             self.add_item(accept_button)
         else:

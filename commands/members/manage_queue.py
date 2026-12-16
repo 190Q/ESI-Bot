@@ -439,7 +439,8 @@ class QueueCapacityOverrideView(View):
             "**How it activates:** The bot owner can set it here, or use "
             "**Set Capacity Override**, **Open +1 Slot**, or **Force Guild Full** "
             "in `/manage_tickets` → a ticket → **Debug**. It does not activate "
-            "automatically when the guild is full and remains active until cleared. "
+            "automatically when the guild is full. It clears when guild membership "
+            "or capacity changes, or when cleared manually. "
             "A manually created `data/guild_capacity_override.json` with an "
             "`open_slots` value also enables it."
         )

@@ -840,8 +840,8 @@ class AcceptConfirmView(discord.ui.View):
                 # Reserve a guild slot for this applicant until they actually join
                 if not self.queued:
                     try:
-                        add_pending_invite(self.username, self.uuid, self.user.id)
-                        print(f"[PENDING] Added {self.username} ({self.user.id}) to pending invites")
+                        if add_pending_invite(self.username, self.uuid, self.user.id):
+                            print(f"[PENDING] Added {self.username} ({self.user.id}) to pending invites")
                     except Exception as e:
                         print(f"[PENDING] Failed to add pending invite for {self.username}: {e}")
 

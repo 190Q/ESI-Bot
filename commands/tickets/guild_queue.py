@@ -115,15 +115,22 @@ def _load_tracked_guild() -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _tracked_capacity(data: dict) -> dict | None:
+def _tracked_members(data: dict) -> dict | None:
     previous = data.get("previous_data")
-    if not isinstance(previous, dict) or previous.get("level") is None:
+    if not isinstance(previous, dict):
         return None
     members = previous.get("members")
     if not isinstance(members, dict) or not all(isinstance(rank, list) for rank in members.values()):
         return None
+    return members
+
+
+def _tracked_capacity(data: dict) -> dict | None:
+    members = _tracked_members(data)
+    if members is None or data["previous_data"].get("level") is None:
+        return None
     return {
-        "level": previous["level"],
+        "level": data["previous_data"]["level"],
         "player_count": sum(len(rank) for rank in members.values()),
     }
 
@@ -194,9 +201,10 @@ def get_guild_capacity() -> dict:
     for up to ``PENDING_INVITE_TTL_DAYS`` days. ``is_full`` is based on the
     effective count so we don't over-invite.
     """
-    pending_count = get_pending_invites_count()
-
-    if not TRACKED_GUILD_FILE.exists():
+    data = _load_tracked_guild()
+    members = _tracked_members(data)
+    pending_count = get_pending_invites_count(members or {})
+    if members is None:
         return _apply_capacity_override({
             "guild_level": None,
             "player_count": None,
@@ -206,22 +214,7 @@ def get_guild_capacity() -> dict:
             "is_full": False,
         })
 
-    try:
-        with open(TRACKED_GUILD_FILE, "r") as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError):
-        return _apply_capacity_override({
-            "guild_level": None,
-            "player_count": None,
-            "pending_count": pending_count,
-            "effective_player_count": None,
-            "max_slots": None,
-            "is_full": False,
-        })
-
-    previous = data.get("previous_data", {})
-    guild_level = previous.get("level")
-    members = previous.get("members", {})
+    guild_level = data["previous_data"].get("level")
     player_count = sum(len(rank_list) for rank_list in members.values())
     effective_player_count = player_count + pending_count
 
@@ -257,8 +250,7 @@ def is_guild_full() -> bool:
 # When a ticket is accepted and the recruiter is handed a ``/gu invite`` command,
 # the accepted player is added here. They reserve a slot toward the effective
 # player count until either:
-#   * the guild tracker sees them join the guild in-game (cleared by
-#     ``remove_pending_invite_by_uuid`` / ``remove_pending_invite_by_username``),
+#   * they appear on the guild roster or the tracker sees them join,
 #   * a staff member removes them manually (``remove_pending_invite``), or
 #   * ``PENDING_INVITE_TTL_DAYS`` days elapse (auto-pruned).
 # ---------------------------------------------------------------------------
@@ -288,8 +280,24 @@ def save_pending_invites(data: dict) -> None:
         json.dump(data, f, indent=4)
 
 
-def prune_expired_pending_invites() -> dict:
-    """Remove pending invites older than ``PENDING_INVITE_TTL_DAYS`` days.
+def _is_guild_member(members: dict, username: str | None, uuid: str | None) -> bool:
+    uuid = (uuid or "").replace("-", "").lower()
+    username = (username or "").casefold()
+    for rank in members.values():
+        for member in rank:
+            if not isinstance(member, dict):
+                continue
+            member_uuid = member.get("uuid")
+            if uuid and member_uuid:
+                if uuid == member_uuid.replace("-", "").lower():
+                    return True
+            elif username and username == (member.get("username") or "").casefold():
+                return True
+    return False
+
+
+def prune_expired_pending_invites(members: dict | None = None) -> dict:
+    """Remove expired invites and players who have already joined.
 
     Returns the (pruned) dict. Persists the change when something was removed.
     Entries with missing or unparseable ``invited_at`` are treated as expired
@@ -298,6 +306,10 @@ def prune_expired_pending_invites() -> dict:
     data = load_pending_invites()
     if not data:
         return data
+
+    # Joins while the tracker is offline don't generate a join event.
+    if members is None:
+        members = _tracked_members(_load_tracked_guild()) or {}
 
     now = datetime.now(timezone.utc)
     ttl = timedelta(days=PENDING_INVITE_TTL_DAYS)
@@ -319,7 +331,7 @@ def prune_expired_pending_invites() -> dict:
         except (TypeError, ValueError):
             changed = True
             continue
-        if now - invited_at >= ttl:
+        if now - invited_at >= ttl or _is_guild_member(members, entry.get("username"), entry.get("uuid")):
             changed = True
             continue
         pruned[key] = entry
@@ -334,18 +346,21 @@ def get_pending_invites() -> dict:
     return prune_expired_pending_invites()
 
 
-def get_pending_invites_count() -> int:
+def get_pending_invites_count(members: dict | None = None) -> int:
     """Return how many pending invites are currently reserving a slot."""
-    return len(prune_expired_pending_invites())
+    return len(prune_expired_pending_invites(members))
 
 
-def add_pending_invite(username: str, uuid: str | None, discord_id: int) -> dict:
+def add_pending_invite(username: str, uuid: str | None, discord_id: int) -> dict | None:
     """Record ``discord_id`` as having been handed an in-game invite.
 
     Idempotent: re-accepting the same user just refreshes ``invited_at``.
-    Returns the stored entry.
+    Returns the stored entry, or None if the player is already in the guild.
     """
-    data = prune_expired_pending_invites()
+    members = _tracked_members(_load_tracked_guild()) or {}
+    data = prune_expired_pending_invites(members)
+    if _is_guild_member(members, username, uuid):
+        return None
     entry = {
         "username": username,
         "uuid": uuid,
@@ -389,7 +404,7 @@ def remove_pending_invite_by_uuid(uuid: str) -> bool:
     return True
 
 
-def remove_pending_invite_by_username(username: str) -> bool:
+def remove_pending_invite_by_username(username: str, *, missing_uuid_only: bool = False) -> bool:
     """Remove the pending invite whose stored username matches ``username``
     (case-insensitive). Returns True if an entry was removed.
     """
@@ -399,7 +414,7 @@ def remove_pending_invite_by_username(username: str) -> bool:
     target = None
     lowered = username.lower()
     for key, entry in data.items():
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or (missing_uuid_only and entry.get("uuid")):
             continue
         if (entry.get("username") or "").lower() == lowered:
             target = key

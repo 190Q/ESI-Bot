@@ -1004,7 +1004,9 @@ class AddPendingInviteModal(Modal, title="Add Pending Invite"):
             return
 
         discord_id = int(discord_id)
-        add_pending_invite(username, uuid, discord_id)
+        if not add_pending_invite(username, uuid, discord_id):
+            await errors.send_custom_error(interaction, "Already in Guild", "This player is already in the guild.")
+            return
         page = len(invites) // PENDING_INVITES_PER_PAGE
         view = PendingInvitesView(self.bot, page=page)
         await interaction.response.edit_message(

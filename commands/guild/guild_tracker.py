@@ -619,7 +619,7 @@ def _clear_joined_pending_invites(events):
         username = event.get("username")
         cleared = bool(uuid and remove_pending_invite_by_uuid(uuid))
         if not cleared and username:
-            cleared = remove_pending_invite_by_username(username)
+            cleared = remove_pending_invite_by_username(username, missing_uuid_only=bool(uuid))
         if cleared:
             print(f"[PENDING] Cleared pending invite for {username} (joined guild)")
 
@@ -655,28 +655,16 @@ async def _check_queue_after_joins(notification_channel):
     """After members join, check if approved apps that reached accept threshold need to be queued."""
     try:
         from guild_queue import (
-            get_max_slots_for_level, add_to_queue, get_queue_position,
+            get_guild_capacity, add_to_queue, get_queue_position,
             extract_username_from_embeds, VETERAN_ROLE_ID as VET_ROLE_ID,
-            get_pending_invites_count,
         )
         from ticket_handler import load_forwarded_apps, save_forwarded_apps, ApplicationMixedView
 
-        # Read current member count and level from tracked guild data
-        if not DATA_FILE.exists():
+        capacity = get_guild_capacity()
+        if not capacity["is_full"]:
             return
-        with open(DATA_FILE, "r") as f:
-            data = json.load(f)
-        guild_data = data.get("previous_data", {})
-        member_count = guild_data.get("member_count")
-        guild_level = guild_data.get("level")
-        if member_count is None or guild_level is None:
-            return
-
-        pending = get_pending_invites_count()
-        max_slots = get_max_slots_for_level(guild_level)
-        open_slots = max_slots - member_count - pending
-        if open_slots > 0:
-            return  # Guild still has room (after pending invites), no need to queue
+        effective_count = capacity["effective_player_count"]
+        max_slots = capacity["max_slots"]
 
         # Load forwarded apps and find approved-but-not-queued guild applications
         apps = load_forwarded_apps()
@@ -776,8 +764,7 @@ async def _check_queue_after_joins(notification_channel):
         embed = discord.Embed(
             title="📋 Auto-Queued Approved Applications",
             description=(
-                f"The guild is at **{member_count}/{max_slots}** members "
-                f"({open_slots} slot{'s' if open_slots != 1 else ''} remaining).\n"
+                f"The guild is at capacity (**{effective_count}/{max_slots}**).\n"
                 f"The following approved applications have been queued:\n\n"
                 + "\n".join(lines)
             ),
@@ -926,15 +913,6 @@ def setup(bot_instance, has_required_role, config):
         nonlocal previous_available
 
         try:
-            # Drop any pending-invite entries that are older than the TTL so
-            # their reserved slots return to the pool even if nothing else
-            # triggers a capacity check.
-            try:
-                from guild_queue import prune_expired_pending_invites
-                prune_expired_pending_invites()
-            except Exception as e:
-                print(f"[PENDING] Failed to prune expired pending invites: {e}")
-
             new_events = check_for_new_guild_events()
 
             if new_events:

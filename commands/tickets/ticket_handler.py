@@ -633,7 +633,7 @@ async def notify_applicant_queued(guild, message_id) -> bool:
     # Best‑effort capacity info for a friendlier message.
     try:
         capacity = get_guild_capacity()
-        member_count = capacity.get('player_count')
+        member_count = capacity.get('effective_player_count')
         max_slots = capacity.get('max_slots')
     except Exception:
         member_count = None

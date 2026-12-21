@@ -107,6 +107,49 @@ def assign_players(before, after, claims):
     return rosters
 
 
+def get_ffa_war_counts(history, ffa_territories):
+    """Count player appearances matched to FFA claims in the latest sample interval."""
+    if not history or not ffa_territories or not WAR_TRACKING_DB.exists():
+        return {}
+
+    ffa_territories = {territory.casefold() for territory in ffa_territories}
+    with connect() as db:
+        samples = db.execute(
+            "SELECT sampled_at, players FROM war_samples ORDER BY sampled_at DESC LIMIT 2"
+        ).fetchall()
+    if len(samples) < 2:
+        return {}
+
+    (end, after), (start, before) = samples
+    claims = {}
+    ffa_claims = set()
+    for event in history:
+        if not event or event.get("type") not in ("Territory Captured", "Territory Lost"):
+            continue
+        territory = event.get("territory")
+        if not isinstance(territory, str) or not event.get("timestamp"):
+            continue
+        claimed_at = claim_time(event)
+        if claimed_at is None or not start < claimed_at <= end:
+            continue
+        key = claim_key(event)
+        claims[key] = claimed_at
+        if territory.casefold() in ffa_territories:
+            ffa_claims.add(key)
+
+    if not ffa_claims:
+        return {}
+
+    ordered_claims = sorted(claims, key=lambda key: (claims[key], key))
+    rosters = assign_players(json.loads(before), json.loads(after), ordered_claims)
+    counts = {}
+    for claim in ffa_claims:
+        for username in rosters[claim]:
+            name = username.casefold()
+            counts[name] = counts.get(name, 0) + 1
+    return counts
+
+
 def get_claim_post_edits(history, last_claim_check, channel_id):
     checked_at = parse_timestamp(last_claim_check)
     if checked_at is None or not WAR_TRACKING_DB.exists():

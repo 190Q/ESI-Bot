@@ -9,7 +9,9 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Dict, Optional, Union
 
+from utils.claim_wars import get_ffa_war_counts
 from utils.esi_points import automatic_award_transaction, save_points
+from utils.paths import CONFIG_DIR, DATA_DIR
 from utils.coverage_utils import (
     PARTIAL_SNAPSHOT_SUFFIX,
     coverage_db_path_for_day,
@@ -663,6 +665,18 @@ def _write_last_award_run(conn, when: datetime) -> None:
     )
 
 
+def _load_ffa_war_counts(log_prefix: str) -> dict:
+    try:
+        territories = json.loads((CONFIG_DIR / "claim_blacklist.json").read_text(encoding="utf-8"))
+        claim_data = json.loads((DATA_DIR / "guild_territories.json").read_text(encoding="utf-8"))
+        if (claim_data.get("guild") or {}).get("prefix") != "ESI":
+            return {}
+        return get_ffa_war_counts(claim_data.get("history", []), territories)
+    except (OSError, json.JSONDecodeError, AttributeError, TypeError) as e:
+        print(f"{log_prefix}[WARN] Could not classify FFA wars; using the standard war rate: {e}")
+        return {}
+
+
 def award_points_from_diff(
     member_stats: list,
     guild_members: list,
@@ -676,6 +690,7 @@ def award_points_from_diff(
 ) -> None:
     init_points_baseline(points_baseline_db)
     fault_offsets = get_latest_fault_offsets(api_tracking_folder)
+    ffa_war_counts = _load_ffa_war_counts(log_prefix)
 
     graids_by_uuid = {}
     graid_stale_offset_by_uuid = {}
@@ -819,9 +834,14 @@ def award_points_from_diff(
             player_rank = rank_by_uuid.get(uuid, "")
 
             if new_wars > 0:
-                save_points(player, new_wars, reason="War", rank_at_cycle_start=player_rank, connection=conn)
-                print(f"{log_prefix} {username}: +{new_wars} war point(s)")
-                awarded_war_ep += new_wars
+                ffa_wars = min(new_wars, ffa_war_counts.get(username.casefold(), 0))
+                war_ep = (new_wars - ffa_wars) * 3 + ffa_wars
+                save_points(player, war_ep, reason="War", rank_at_cycle_start=player_rank, connection=conn)
+                print(
+                    f"{log_prefix} {username}: +{war_ep} war EP "
+                    f"({new_wars - ffa_wars} standard, {ffa_wars} FFA)"
+                )
+                awarded_war_ep += war_ep
                 awarded_players.add(uuid)
 
             if new_graids > max_new_graids_per_cycle:

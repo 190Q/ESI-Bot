@@ -1072,71 +1072,68 @@ class AcceptConfirmView(discord.ui.View):
                     f"to participate in our regular community events. You now also have access to some of our other text "
                     f"and voice channels, so feel free to check them out!```"
                 )
-            elif role_name in ("veteran", "ex_citizen"):
-                description += f"**Accept message:**\n"
-                if self.queued:
-                    description += (
-                        f"```Hello there {self.user.mention}, welcome back! You have been accepted into the guild! "
-                        f"However, the guild is currently at full capacity so you have been placed in a waiting queue "
-                        f"(position #{self.queue_position}). We will notify you as soon as a slot opens up! "
-                        f"Feel free to check out <#606712832716832778>, <#1023821930404532286> and <#1515395575363797173> "
-                        f"to catch up on what you've missed.\n\nIf you want to show off with "
-                        f"guild badges, make sure your API is on so we can track your achievements and rank you up! "
-                        f"(API is on by default)```"
-                    )
-                    description += f"\n\n**Guild invite command:**\n```/gu invite {self.username}```"
-                else:
-                    description += (
-                        f"```Hello there {self.user.mention}, welcome back! You have been accepted into the guild! "
-                        f"Feel free to check out <#606712832716832778>, <#1023821930404532286> and <#1515395575363797173> "
-                        f"to catch up on what you've missed. "
-                    )
-                    if in_guild:
-                        description += (
-                            f"Please make sure to leave your current guild so we can invite you and let us know "
-                            f"when you do!\n\n"
-                        )
-                    else:
-                        description += (
-                            f"You can join the guild in-game by typing '/gu join ESI' the next time you log on.\n\n"
-                        )
-                    description += (
-                        f"If you want to show off with guild badges, make sure your API is on so we can track your "
-                        f"achievements and rank you up! (API is on by default)```"
-                    )
-                    description += f"\n\n**Guild invite command:**\n```/gu invite {self.username}```"
             else:
                 description += f"**Accept message:**\n"
                 if self.queued:
-                    description += (
-                        f"```Congrats {self.user.mention}, your application has been accepted! However, the guild is currently "
-                        f"at full capacity so you have been placed in a waiting queue (position #{self.queue_position}). "
-                        f"We will notify you as soon as a slot opens up! In the meantime, feel free to check out "
-                        f"the new channels you have access to such as <#1381289736903065662>, <#1381836409689870406> and "
-                        f"<#1369575540675313674> if you want to grab some special roles. Also don't hesitate to head over "
-                        f"to <#1515395575363797173> for more details on the guild! "
-                        f"If you want to show off with guild badges, make sure your API is on so we can track your "
-                        f"achievements and rank you up! (API is on by default)```"
-                    )
-                    description += f"\n\n**Guild invite command:**\n```/gu invite {self.username}```"
-                else:
-                    description += (
-                        f"```Congrats {self.user.mention}, your application has been accepted! Feel free to check out "
-                        f"the new channels you have access to such as <#1381289736903065662>, <#1381836409689870406> and "
-                        f"<#1369575540675313674> if you want to grab some special roles. Also don't hesitate to head over "
-                        f"to <#1515395575363797173> for more details on the guild! "
-                    )
+                    queue_name = "veteran priority" if self.queue_type == "veteran" else "standard"
                     if in_guild:
-                        description += (
-                            f"Please make sure to leave your current guild so we can invite you and let us know when you do!\n\nIf you want to show off with "
-                            f"guild badges, make sure your API is on so we can track your achievements and rank you up! (API is on by default)```"
+                        accept_message = (
+                            "# Welcome to ESI!\n"
+                            "Your application has been accepted, but the guild is currently full. "
+                            f"You have been placed in the {queue_name} queue at position #{self.queue_position}. "
+                            "We will send you an invite as soon as a slot opens.\n"
+                            "As you are currently in another guild, please leave with `/gu leave` and ping me once "
+                            "you have done so. Please wait for our invite before trying to join ESI.\n\n"
                         )
                     else:
-                        description += (
-                            f"You can join the guild in-game by typing '/gu join ESI' the next time you log on.\n\nIf you want to show off with "
-                            f"guild badges, make sure your API is on so we can track your achievements and rank you up! (API is on by default)```"
+                        accept_message = (
+                            "# Welcome to ESI!\n"
+                            "Your application has been accepted, but the guild is currently full. "
+                            f"You have been placed in the {queue_name} queue at position #{self.queue_position}. "
+                            "We will message you as soon as a slot opens and send you an invite then. "
+                            "Please wait for the invite before trying to join ESI.\n\n"
                         )
-                    description += f"\n\n**Guild invite command:**\n```/gu invite {self.username}```"
+                elif in_guild:
+                    accept_message = (
+                        "# Welcome to ESI!\n"
+                        "As you are currently in a guild at the moment, we are unable to send you an invite.\n"
+                        "Please leave your guild with the following command and ping me to receive an invite ingame!\n"
+                        "`/gu leave`\n"
+                        "After which, you can use the following command ingame to join ESI (case-sensitive)\n"
+                        "'/gu join ESI'\n\n\n"
+                    )
+                else:
+                    accept_message = (
+                        "# Welcome to ESI!\n"
+                        "To join the guild, use the following command ingame (case-sensitive)\n"
+                        "'/gu join ESI'\n\n"
+                    )
+
+                accept_message += (
+                    "In the meantime, we highly encourage you to check out the following channels for additional "
+                    "information on our guild!\n"
+                    "- #guild-information (particularly the handbook and "
+                    "https://discord.com/channels/554418045397762048/1580268536188899339)\n"
+                    "- #raid-divisions for raid/graid guides and #raid-parties for graid parties\n"
+                    "- #reaction-roles for custom roles\n\n"
+                    "Also check out the [ESI Dashboard](https://esi-dashboard.com), where you can complete quests, "
+                    "buy items from the shop and view your stats!\n"
+                    "If you need a guild tome, you can also request one by using the '/request_tome' command in the "
+                    "#guild-bots channel.\n\n"
+                    "Happy Wynning!"
+                )
+                description += f"```{accept_message}```"
+                if self.queued:
+                    invite_timing = "after they leave and a slot opens" if in_guild else "when a slot opens"
+                    description += (
+                        f"\n\n**Guild invite command ({invite_timing}):**\n"
+                        f"```/gu invite {self.username}```"
+                    )
+                elif in_guild:
+                    description += (
+                        f"\n\n**Guild invite command (after they leave):**\n"
+                        f"```/gu invite {self.username}```"
+                    )
                 description += (
                     f"\n**Remember to add a recruitment point to the mentioned player in the app if needed using "
                     f"`/recruitment action:add recruiter:username recruit:{self.username}`**"

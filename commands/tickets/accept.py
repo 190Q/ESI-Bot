@@ -1078,7 +1078,7 @@ class AcceptConfirmView(discord.ui.View):
                     queue_name = "veteran priority" if self.queue_type == "veteran" else "standard"
                     if in_guild:
                         accept_message = (
-                            "# Welcome to ESI!\n"
+                            f"# Welcome to ESI {self.user.mention}!\n"
                             "Your application has been accepted, but the guild is currently full. "
                             f"You have been placed in the {queue_name} queue at position #{self.queue_position}. "
                             "We will send you an invite as soon as a slot opens.\n"
@@ -1087,7 +1087,7 @@ class AcceptConfirmView(discord.ui.View):
                         )
                     else:
                         accept_message = (
-                            "# Welcome to ESI!\n"
+                            f"# Welcome to ESI {self.user.mention}!\n"
                             "Your application has been accepted, but the guild is currently full. "
                             f"You have been placed in the {queue_name} queue at position #{self.queue_position}. "
                             "We will message you as soon as a slot opens and send you an invite then. "
@@ -1095,7 +1095,7 @@ class AcceptConfirmView(discord.ui.View):
                         )
                 elif in_guild:
                     accept_message = (
-                        "# Welcome to ESI!\n"
+                        f"# Welcome to ESI {self.user.mention}!\n"
                         "As you are currently in a guild at the moment, we are unable to send you an invite.\n"
                         "Please leave your guild with the following command and ping me to receive an invite ingame!\n"
                         "`/gu leave`\n"
@@ -1104,7 +1104,7 @@ class AcceptConfirmView(discord.ui.View):
                     )
                 else:
                     accept_message = (
-                        "# Welcome to ESI!\n"
+                        f"# Welcome to ESI {self.user.mention}!\n"
                         "To join the guild, use the following command ingame (case-sensitive)\n"
                         "'/gu join ESI'\n\n"
                     )

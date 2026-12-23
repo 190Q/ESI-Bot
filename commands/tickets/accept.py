@@ -1134,6 +1134,11 @@ class AcceptConfirmView(discord.ui.View):
                         f"\n\n**Guild invite command (after they leave):**\n"
                         f"```/gu invite {self.username}```"
                     )
+                else:
+                    description += (
+                        f"\n\n**Guild invite command:**\n"
+                        f"```/gu invite {self.username}```"
+                    )
                 description += (
                     f"\n**Remember to add a recruitment point to the mentioned player in the app if needed using "
                     f"`/recruitment action:add recruiter:username recruit:{self.username}`**"

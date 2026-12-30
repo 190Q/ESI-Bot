@@ -5,10 +5,23 @@ import os
 import json
 import sqlite3
 import aiohttp
+import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
+from uuid import UUID
 from utils.api_fetcher import fetch_guild_info
+from utils.api_tracking_utils import apply_graid_fault_offset, extract_guild_raid_payload, has_guild_raid_total
+from utils.aspects import (
+    aspects_transaction,
+    get_aspect_preferences,
+    is_opted_out,
+    normalise_uuid,
+    toggle_aspect_preference,
+    update_aspect_member,
+)
+from utils.inactivity import _load_username_index
+from utils.player_resolver import resolve_player_identity
 from utils.permissions import has_roles
 from utils.paths import PROJECT_ROOT, DATA_DIR, DB_DIR
 from utils import errors
@@ -23,6 +36,7 @@ REQUIRED_ROLES = [
 
 ASPECTS_FILE = DATA_DIR / "aspects.json"
 ASPECT_WAIT = timedelta(days=7)
+CITIZEN_ROLE_ID = 554889169705500672
 
 RANK_PRIORITY = {'owner': 6, 'chief': 5, 'strategist': 4, 'captain': 3, 'recruiter': 2, 'recruit': 1}
 
@@ -45,6 +59,7 @@ def save_aspects_data(data):
             json.dump(data, f, indent=2)
     except Exception as e:
         print(f"[ASPECTS] Failed to save aspects data: {e}")
+        raise
 
 
 async def fetch_guild_data():
@@ -120,21 +135,22 @@ def extract_members_with_graids(guild_data):
             for username, member_info in rank_members.items():
                 if isinstance(member_info, dict):
                     uuid = member_info.get('uuid', '')
-                    graids = member_info.get('guildRaids', {})
-                    total_graids = graids.get('total', 0) if isinstance(graids, dict) else 0
+                    graids_available = has_guild_raid_total(member_info)
+                    total_graids = extract_guild_raid_payload(member_info)['total'] if graids_available else 0
                     offset = fault_offsets.get(username.lower(), 0)
-                    total_graids = max(0, total_graids - offset)
+                    total_graids, _ = apply_graid_fault_offset(total_graids, offset, username)
                     if uuid:
                         members[uuid] = {
                             'name': username,
                             'graids': total_graids,
+                            'graids_available': graids_available,
                             'rank': rank,
                             'joined': member_info.get('joined')
                         }
     return members
 
 
-def update_aspects_data(aspects_data, current_members):
+def update_aspects_data(aspects_data, current_members, preferences=None):
     """Update aspects data with current member graid info.
     
     For new members: set baseline to current graids (no retroactive aspects).
@@ -149,35 +165,12 @@ def update_aspects_data(aspects_data, current_members):
         changed = True
     
     for uuid, member in current_members.items():
-        if uuid not in aspects_data['members']:
-            # New member - set baseline to current graids
-            aspects_data['members'][uuid] = {
-                'name': member['name'],
-                'baseline_graids': member['graids'],
-                'owed': 0
-            }
+        if not member.get('graids_available', True):
+            continue
+        if update_aspect_member(
+            aspects_data, uuid, member['name'], member['graids'], preferences or {}, pool_limit=120
+        ):
             changed = True
-        else:
-            stored = aspects_data['members'][uuid]
-            
-            # Update name if changed
-            if stored['name'] != member['name']:
-                stored['name'] = member['name']
-                changed = True
-            
-            # Calculate new aspects earned since baseline
-            current_graids = member['graids']
-            baseline = stored.get('baseline_graids', current_graids)
-            new_graids = current_graids - baseline
-            
-            if new_graids >= 2:
-                new_aspects = new_graids // 2
-                current_owed = stored.get('owed', 0)
-                stored['owed'] = current_owed + new_aspects
-                aspects_data['total_aspects'] = min(120, aspects_data['total_aspects'] + new_aspects)
-                # Advance baseline by the graids that were converted
-                stored['baseline_graids'] = baseline + (new_aspects * 2)
-                changed = True
     
     if changed:
         save_aspects_data(aspects_data)
@@ -219,7 +212,7 @@ def add_waiting_members_field(embed, waiting):
         embed.insert_field_at(len(embed.fields) - 1, name=title, value=value, inline=False)
 
 
-def build_aspects_embed(aspects_data, current_members):
+def build_aspects_embed(aspects_data, current_members, preferences=None):
     """Build the embed showing aspect information."""
     now = datetime.now(timezone.utc)
     embed = discord.Embed(
@@ -235,6 +228,8 @@ def build_aspects_embed(aspects_data, current_members):
     total_owed = 0
     
     for uuid, member in current_members.items():
+        if is_opted_out(preferences or {}, uuid):
+            continue
         stored = aspects_data['members'].get(uuid, {})
         owed = stored.get('owed', 0)
         if owed <= 0:
@@ -285,7 +280,7 @@ def build_aspects_embed(aspects_data, current_members):
         name="Summary",
         value=f"**Total Owed:** {total_owed} aspect{'s' if total_owed != 1 else ''}\n"
               f"**Total Pool:** {aspects_data['total_aspects']} aspect{'s' if aspects_data['total_aspects'] != 1 else ''}\n"
-              f"**Members Tracked:** {len(aspects_data['members'])}",
+              f"**Members Tracked:** {sum(not is_opted_out(preferences or {}, uuid) for uuid in aspects_data['members'])}",
         inline=False
     )
     add_waiting_members_field(embed, waiting)
@@ -329,31 +324,40 @@ class GiveAspectsSelect(Select):
     async def callback(self, interaction: discord.Interaction):
         selected_ids = self.values[:]
         await interaction.response.defer()
-        # Reload data to avoid race conditions
-        self.aspects_data = load_aspects_data()
-        
-        cleared_names = []
-        total_cleared = 0
-        for uuid in selected_ids:
-            if uuid in self.aspects_data['members']:
-                owed = self.aspects_data['members'][uuid].get('owed', 0)
-                if owed > 0:
-                    self.aspects_data['total_aspects'] = max(0, self.aspects_data['total_aspects'] - owed)
-                    total_cleared += owed
-                    self.aspects_data['members'][uuid]['owed'] = 0
-                    cleared_names.append(f"{self.aspects_data['members'][uuid]['name']} ({owed})")
-        
-        save_aspects_data(self.aspects_data)
-        
-        names_str = ", ".join(cleared_names)
-        
-        # Rebuild embed and view with updated data
-        updated_embed = build_aspects_embed(self.aspects_data, self.current_members)
-        updated_view = AspectsView(self.aspects_data, self.current_members)
+        try:
+            with aspects_transaction() as conn:
+                preferences = get_aspect_preferences(conn)
+                self.aspects_data = load_aspects_data()
+                cleared_names = []
+                total_cleared = 0
+                for uuid in selected_ids:
+                    if is_opted_out(preferences, uuid):
+                        continue
+                    if uuid in self.aspects_data['members']:
+                        owed = self.aspects_data['members'][uuid].get('owed', 0)
+                        if owed > 0:
+                            self.aspects_data['total_aspects'] = max(0, self.aspects_data['total_aspects'] - owed)
+                            total_cleared += owed
+                            self.aspects_data['members'][uuid]['owed'] = 0
+                            cleared_names.append(f"{self.aspects_data['members'][uuid]['name']} ({owed})")
+
+                if cleared_names:
+                    save_aspects_data(self.aspects_data)
+                updated_embed = build_aspects_embed(self.aspects_data, self.current_members, preferences)
+                updated_view = AspectsView(self.aspects_data, self.current_members, preferences)
+        except (sqlite3.Error, OSError) as exc:
+            print(f"[ASPECTS] Failed to clear aspects: {exc}")
+            await errors.DATABASE_ERROR.send(interaction)
+            return
         
         await interaction.edit_original_response(embed=updated_embed, view=updated_view)
-        
-        # Send a follow-up confirming what was cleared
+        if not cleared_names:
+            await interaction.followup.send(
+                "None of the selected members are currently eligible for aspects.", ephemeral=True
+            )
+            return
+
+        names_str = ", ".join(cleared_names)
         await interaction.followup.send(
             f"✅ Cleared owed aspects for: **{names_str}**\n"
             f"Total cleared: **{total_cleared}** aspect{'s' if total_cleared != 1 else ''}\n"
@@ -365,12 +369,14 @@ class GiveAspectsSelect(Select):
 class AspectsView(View):
     """View with select menus for giving aspects to members."""
     
-    def __init__(self, aspects_data, current_members):
+    def __init__(self, aspects_data, current_members, preferences=None):
         super().__init__(timeout=300)
         
         # Build sorted member list for selectors (only members owed aspects)
         member_list = []
         for uuid, member in current_members.items():
+            if is_opted_out(preferences or {}, uuid):
+                continue
             stored = aspects_data['members'].get(uuid, {})
             owed = stored.get('owed', 0)
             if owed > 0:
@@ -393,6 +399,87 @@ class AspectsView(View):
 
 def setup(bot, has_required_role, config):
     """Aspects Command"""
+
+    @bot.tree.command(name="aspects_toggle", description="Opt in or out of guild raid aspects")
+    @app_commands.guild_only()
+    async def aspects_toggle(interaction: discord.Interaction):
+        if not interaction.guild or not any(
+            role.id == CITIZEN_ROLE_ID for role in getattr(interaction.user, "roles", ())
+        ):
+            await errors.NO_PERMISSION.send(interaction)
+            return
+
+        username, linked_uuid = _load_username_index().get(str(interaction.user.id), (None, None))
+        if not username and not linked_uuid:
+            await errors.NO_LINKED_ACCOUNT.send(interaction)
+            return
+
+        await interaction.response.defer(ephemeral=True)
+        try:
+            guild_data = await asyncio.wait_for(
+                fetch_guild_info("https://api.wynncraft.com/v3", "ESI", {}, log_prefix="[ASPECTS]"),
+                timeout=15,
+            )
+        except (aiohttp.ClientError, TimeoutError, OSError) as exc:
+            print(f"[ASPECTS] Failed to fetch guild data: {exc}")
+            await errors.API_ERROR.send(interaction)
+            return
+        if not isinstance(guild_data, dict) or not isinstance(guild_data.get("members"), dict):
+            await errors.API_ERROR.send(interaction)
+            return
+
+        current_members = extract_members_with_graids(guild_data)
+        try:
+            linked_uuid = str(UUID(str(linked_uuid))) if linked_uuid else None
+        except ValueError:
+            linked_uuid = None
+        if not linked_uuid and username:
+            linked_uuid = next(
+                (uuid for uuid, member in current_members.items() if member["name"].casefold() == username.casefold()),
+                None,
+            )
+            if not linked_uuid:
+                linked_uuid, _, _ = await asyncio.to_thread(resolve_player_identity, username)
+        try:
+            linked_uuid = str(UUID(str(linked_uuid)))
+        except ValueError:
+            await errors.UUID_NOT_FOUND.send(interaction, user=interaction.user.mention)
+            return
+
+        current = next(
+            ((uuid, member) for uuid, member in current_members.items()
+             if normalise_uuid(uuid) == normalise_uuid(linked_uuid)),
+            None,
+        )
+        if current and not current[1]["graids_available"]:
+            await errors.API_ERROR.send(interaction)
+            return
+        try:
+            with aspects_transaction() as conn:
+                preferences = get_aspect_preferences(conn)
+                if current:
+                    aspects_data = load_aspects_data()
+                    if current[0] in aspects_data["members"] and update_aspect_member(
+                        aspects_data, current[0], current[1]["name"], current[1]["graids"], preferences
+                    ):
+                        save_aspects_data(aspects_data)
+                opted_out = toggle_aspect_preference(conn, linked_uuid, current[1]["graids"] if current else None)
+        except (sqlite3.Error, OSError) as exc:
+            print(f"[ASPECTS] Failed to toggle aspects: {exc}")
+            await errors.DATABASE_ERROR.send(interaction)
+            return
+
+        if opted_out:
+            message = (
+                "You have opted out of receiving guild raid aspects. "
+                "Any aspects already owed will be kept until you opt back in."
+            )
+        else:
+            message = (
+                "You have opted back in to receiving guild raid aspects. "
+                "Raids completed while opted out will not earn aspects."
+            )
+        await interaction.followup.send(message, ephemeral=True)
     
     @bot.tree.command(
         name="aspects",
@@ -427,15 +514,12 @@ def setup(bot, has_required_role, config):
                 )
                 return
             
-            # Load and update aspects data
-            aspects_data = load_aspects_data()
-            aspects_data = update_aspects_data(aspects_data, current_members)
-            
-            # Build embed
-            embed = build_aspects_embed(aspects_data, current_members)
-            
-            # Create view with selectors
-            view = AspectsView(aspects_data, current_members)
+            with aspects_transaction() as conn:
+                preferences = get_aspect_preferences(conn)
+                aspects_data = load_aspects_data()
+                aspects_data = update_aspects_data(aspects_data, current_members, preferences)
+                embed = build_aspects_embed(aspects_data, current_members, preferences)
+                view = AspectsView(aspects_data, current_members, preferences)
             
             await interaction.followup.send(embed=embed, view=view, ephemeral=True)
         

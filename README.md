@@ -286,11 +286,14 @@ Commands are discovered by scanning `commands/**/*.py` at startup — every file
 | `/graidcount` | Check how many guild raids a player participated in over a time period |
 | `/quest_points` | Add or remove quest points for a player |
 | `/aspects` | View and manage guild raid aspects (2 graids = 1 aspect) |
+| `/aspects_toggle` | Opt your linked Minecraft account in or out of guild raid aspects (Sindrian Citizen only) |
 | `/recruitment` | Add or delete a recruitment record |
 | `/event_points` | Add or remove event points for a player |
 | `/event_esi_points` | Award ESI points to a player as an event reward |
 | `/claim_tracker` | Toggle territory tracking notifications |
 | `/claim_snipe` | Plan a claim snipe, managing players interactively |
+
+Opted-out players retain any aspects already owed, but do not appear as recipients until they opt back in. Raids completed while opted out do not earn aspects.
 
 ### Temporary voice channels
 

@@ -12,6 +12,7 @@ from typing import Dict, Optional, Union
 from utils.claim_wars import get_ffa_war_counts
 from utils.esi_points import automatic_award_transaction, save_points
 from utils.paths import CONFIG_DIR, DATA_DIR
+from utils.aspects import aspects_transaction, get_aspect_preferences, update_aspect_member
 from utils.coverage_utils import (
     PARTIAL_SNAPSHOT_SUFFIX,
     coverage_db_path_for_day,
@@ -496,6 +497,27 @@ def apply_graid_fault_offset(
     return max(0, raw_total - fault_offset), stale_offset
 
 
+def has_guild_raid_total(member: dict) -> bool:
+    global_data = member.get("globalData") or {}
+    candidates = [
+        member.get("guildRaids"),
+        global_data.get("guildRaids") if isinstance(global_data, dict) else None,
+    ]
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            candidate = candidate.get("total")
+            break
+        if isinstance(candidate, (int, float)):
+            break
+    return (
+        isinstance(candidate, (int, float))
+        and not isinstance(candidate, bool)
+        and math.isfinite(candidate)
+        and candidate >= 0
+        and candidate == int(candidate)
+    )
+
+
 def extract_guild_raid_payload(member: dict, *, preserve_missing: bool = False) -> dict:
     missing_list = None if preserve_missing else {}
     if not isinstance(member, dict):
@@ -527,58 +549,36 @@ def update_aspects_from_guild_data(
 ) -> None:
     aspects_path = _as_path(aspects_file)
     try:
-        if aspects_path.exists():
-            with open(aspects_path, "r", encoding="utf-8") as f:
-                aspects_data = json.load(f)
-        else:
-            aspects_data = {"total_aspects": 22, "members": {}}
-
         fault_offsets = get_latest_fault_offsets(api_tracking_folder)
-        changed = False
-
-        for member in guild_members or []:
-            uuid = member.get("uuid")
-            if not uuid:
-                continue
-
-            username = member.get("username", "")
-            graids_data = extract_guild_raid_payload(member)
-            total_graids = graids_data.get("total", 0)
-            offset = fault_offsets.get(username.lower(), 0)
-            total_graids, _ = apply_graid_fault_offset(
-                total_graids,
-                offset,
-                username,
-                log_warning=False,
-            )
-
-            if uuid not in aspects_data["members"]:
-                aspects_data["members"][uuid] = {
-                    "name": username,
-                    "baseline_graids": total_graids,
-                    "owed": 0,
-                }
-                changed = True
+        with aspects_transaction() as conn:
+            preferences = get_aspect_preferences(conn)
+            if aspects_path.exists():
+                with open(aspects_path, "r", encoding="utf-8") as f:
+                    aspects_data = json.load(f)
             else:
-                stored = aspects_data["members"][uuid]
-                if stored.get("name") != username:
-                    stored["name"] = username
+                aspects_data = {"total_aspects": 22, "members": {}}
+
+            changed = False
+            for member in guild_members or []:
+                uuid = member.get("uuid")
+                if not uuid or not has_guild_raid_total(member):
+                    continue
+
+                username = member.get("username", "")
+                graids_data = extract_guild_raid_payload(member)
+                total_graids, _ = apply_graid_fault_offset(
+                    graids_data.get("total", 0),
+                    fault_offsets.get(username.lower(), 0),
+                    username,
+                    log_warning=False,
+                )
+                if update_aspect_member(aspects_data, uuid, username, total_graids, preferences):
                     changed = True
 
-                baseline = stored.get("baseline_graids", total_graids)
-                new_graids = total_graids - baseline
-                if new_graids >= 2:
-                    new_aspects = new_graids // 2
-                    stored["owed"] = stored.get("owed", 0) + new_aspects
-                    aspects_data["total_aspects"] += new_aspects
-                    stored["baseline_graids"] = baseline + (new_aspects * 2)
-                    changed = True
-                    print(f"{log_prefix} {username}: +{new_aspects} aspects ({new_graids} new graids)")
-
-        if changed:
-            with open(aspects_path, "w", encoding="utf-8") as f:
-                json.dump(aspects_data, f, indent=2)
-            print(f"{log_prefix} Updated aspects data (total: {aspects_data['total_aspects']})")
+            if changed:
+                with open(aspects_path, "w", encoding="utf-8") as f:
+                    json.dump(aspects_data, f, indent=2)
+                print(f"{log_prefix} Updated aspects data (total: {aspects_data['total_aspects']})")
     except Exception as e:
         print(f"{log_prefix} Error updating aspects data: {e}")
 

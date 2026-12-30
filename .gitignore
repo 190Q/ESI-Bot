@@ -221,6 +221,7 @@ playtime.db
 temp_vc_messages.db
 application_history.db
 tome_requests.db
+aspect_preferences.db
 shop.db-shm
 shop.db-wal
 
